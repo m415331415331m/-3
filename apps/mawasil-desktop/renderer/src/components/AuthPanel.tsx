@@ -92,6 +92,7 @@ export function AuthPanel({ lang, apiCall, onAuthenticated }: AuthPanelProps) {
     try {
       const res = await apiCall<{ token: string; user: DesktopAuthUser }>('/api/auth/register', 'POST', {
         role: 'MERCHANT',
+        expectedPortal: 'DESKTOP',
         preferredLang: lang,
         fullName: merchantForm.fullName.trim(),
         email: merchantForm.email.trim(),

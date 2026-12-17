@@ -310,10 +310,10 @@ export function CorporateWebsiteApp() {
                   },
                   {
                     icon: Truck,
-                    title: t('تطبيق مواصل الموحد (أندرويد)', 'MAWASIL GOLD Unified Android App'),
-                    desc: t('تطبيق واحد للعميل والمندوب (com.mawasil.app): يتبدل تلقائياً لوضع التسوق أو استلام عروض التوصيل وGPS وإثبات التسليم بالرمز.', 'Single unified Android app (com.mawasil.app) serving Customers and Fleet Drivers with automatic role routing, offline GPS queue, and OTP proof.'),
+                    title: t('تطبيقا مواصل للعميل والمندوب (Android & iOS)', 'MAWASIL Customer & Driver Apps (Android & iOS)'),
+                    desc: t('تطبيقان منفصلان: تطبيق العميل (com.mawasil.customer) للتسوق والتتبع والمحفظة، وتطبيق المندوب (com.mawasil.driver) لرادار الطلبات وGPS والتحصيل.', 'Separate Customer (com.mawasil.customer) and Driver (com.mawasil.driver) apps with dedicated role gates, biometrics, and live GPS.'),
                     href: '/downloads',
-                    cta: t('تنزيل التطبيق', 'Download Android App'),
+                    cta: t('تنزيل التطبيقات', 'Download Mobile Apps'),
                   },
                   {
                     icon: Store,
@@ -332,7 +332,7 @@ export function CorporateWebsiteApp() {
                   {
                     icon: ShieldCheck,
                     title: t('أسطول مندوبي التوصيل', 'MAWASIL Driver Fleet'),
-                    desc: t('سجل كمندوب عبر تطبيق الأندرويد الموحد، ارفع وثائقك للتوثيق، واستلم طلبات التوصيل بالعملة المحلية.', 'Register through the unified Android app, submit KYC documents, and start earning per verified delivery.'),
+                    desc: t('سجل كمندوب عبر تطبيق مواصل للمندوب (MAWASIL Driver)، ارفع وثائقك للتوثيق، واستلم طلبات التوصيل بالعملة المحلية.', 'Register through the dedicated MAWASIL Driver app, submit KYC documents, and start earning per verified delivery.'),
                     href: '/drive',
                     cta: t('الانضمام للأسطول', 'Fleet Inquiry'),
                   },

@@ -369,9 +369,14 @@ export function CustomerWebsiteApp() {
         user: AuthUserDto | null;
         addresses: AddressDto[];
       }>('/api/auth/session');
-      if (!session.authenticated || !session.user) {
+      if (!session.authenticated || !session.user || session.user.roleCode !== 'CUSTOMER') {
         setUser(null);
         setAddresses([]);
+        setOrders([]);
+        setFavorites([]);
+        setWallet(null);
+        setWalletTxs([]);
+        setLoyaltyPoints(0);
         return;
       }
       setUser(session.user);
@@ -631,6 +636,7 @@ export function CustomerWebsiteApp() {
             fullName: authForm.fullName,
             phone: authForm.phone,
             role: 'CUSTOMER',
+            expectedPortal: 'WEB',
             preferredLang: lang,
           },
         });
@@ -652,7 +658,7 @@ export function CustomerWebsiteApp() {
       const idToken = await cred.user.getIdToken();
       const res = await apiRequest<{ token: string }>('/api/auth/firebase', {
         method: 'POST',
-        body: { idToken },
+        body: { idToken, expectedPortal: 'WEB' },
       });
       setInMemoryToken(res.token);
       setAuthModalOpen(false);
@@ -2843,8 +2849,7 @@ export function CustomerWebsiteApp() {
               {[
                 {
                   key: 'customerAndroid',
-                  fallbackKey: 'mobileAndroid',
-                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/MAWASIL-Customer.apk',
+                  defaultUrl: '/api/downloads/customer/android/latest',
                   ctaAr: 'تنزيل تطبيق العميل للأندرويد (APK)',
                   ctaEn: 'Download Customer Android (APK)',
                   fileName: 'MAWASIL-Customer.apk',
@@ -2861,8 +2866,7 @@ export function CustomerWebsiteApp() {
                 },
                 {
                   key: 'customerIos',
-                  fallbackKey: 'mobileIos',
-                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/MAWASIL-Customer-iOS.ipa',
+                  defaultUrl: '/api/downloads/customer/ios/latest',
                   ctaAr: 'تنزيل تطبيق العميل للآيفون (iOS IPA)',
                   ctaEn: 'Download Customer Apple iOS (IPA)',
                   fileName: 'MAWASIL-Customer-iOS.ipa',
@@ -2879,8 +2883,7 @@ export function CustomerWebsiteApp() {
                 },
                 {
                   key: 'driverAndroid',
-                  fallbackKey: 'mobileAndroid',
-                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/MAWASIL-Driver.apk',
+                  defaultUrl: '/api/downloads/driver/android/latest',
                   ctaAr: 'تنزيل تطبيق المندوب للأندرويد (APK)',
                   ctaEn: 'Download Driver Android (APK)',
                   fileName: 'MAWASIL-Driver.apk',
@@ -2897,8 +2900,7 @@ export function CustomerWebsiteApp() {
                 },
                 {
                   key: 'driverIos',
-                  fallbackKey: 'mobileIos',
-                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/MAWASIL-Driver-iOS.ipa',
+                  defaultUrl: '/api/downloads/driver/ios/latest',
                   ctaAr: 'تنزيل تطبيق المندوب للآيفون (iOS IPA)',
                   ctaEn: 'Download Driver Apple iOS (IPA)',
                   fileName: 'MAWASIL-Driver-iOS.ipa',
@@ -2915,8 +2917,7 @@ export function CustomerWebsiteApp() {
                 },
                 {
                   key: 'desktopWindows',
-                  fallbackKey: 'windowsDesktop',
-                  defaultUrl: 'https://github.com/m415331415331m/M/releases/latest/download/MAWASIL-Desktop-Setup.exe',
+                  defaultUrl: '/api/downloads/windows/latest',
                   ctaAr: 'تنزيل برنامج ويندوز مباشرة (EXE)',
                   ctaEn: 'Download Windows Installer (EXE)',
                   fileName: 'MAWASIL-Desktop-Setup.exe',
@@ -2933,9 +2934,12 @@ export function CustomerWebsiteApp() {
                 },
               ].map((appItem) => {
                 const rawVersions = siteConfig?.appVersions as Record<string, any> | undefined;
-                const verInfo = (rawVersions?.[appItem.key] ?? rawVersions?.[appItem.fallbackKey] ?? {}) as {
+                const verInfo = (rawVersions?.[appItem.key] ?? {}) as {
                   version?: string;
                   releaseTag?: string;
+                  assetName?: string;
+                  available?: boolean;
+                  isFallbackUnified?: boolean;
                   downloadUrl?: string;
                   apkUrl?: string;
                   ipaUrl?: string;
@@ -2948,6 +2952,7 @@ export function CustomerWebsiteApp() {
                   rawUrl.startsWith('https://') || rawUrl.startsWith('http://') || rawUrl.startsWith('/')
                     ? rawUrl
                     : appItem.defaultUrl;
+                const isAvailable = verInfo.available !== false;
                 const sizeMb =
                   typeof verInfo.fileSizeBytes === 'number' && verInfo.fileSizeBytes > 0
                     ? `${(verInfo.fileSizeBytes / (1024 * 1024)).toFixed(1)} MB`
@@ -2975,6 +2980,22 @@ export function CustomerWebsiteApp() {
                       <h2 className="font-bold text-base text-[#0D0E11]">{appItem.title}</h2>
                       <p className="text-xs text-stone-600 leading-relaxed">{appItem.desc}</p>
                       <p className="text-[11px] text-stone-500 leading-relaxed">{appItem.hint}</p>
+                      {verInfo.isFallbackUnified && (
+                        <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5 font-medium">
+                          {t(
+                            `الإصدار المنشور حالياً يربط بحزمة ${verInfo.assetName || 'MAWASIL-Mobile.apk'} الموحدة ويتم التحديث تلقائياً فور اكتمال بناء النسخة المنفصلة.`,
+                            `Currently serving published ${verInfo.assetName || 'MAWASIL-Mobile.apk'} until the standalone build publishes.`,
+                          )}
+                        </p>
+                      )}
+                      {!isAvailable && (
+                        <p className="text-[11px] text-stone-600 bg-stone-50 border border-stone-200 rounded-md px-2.5 py-1.5 font-medium">
+                          {t(
+                            'حزمة iOS قيد النشر عبر خادم البناء — يمكنك متابعة حالة الإصدار مباشرة من GitHub.',
+                            'iOS package pending CI release — open GitHub Releases for build status.',
+                          )}
+                        </p>
+                      )}
                       <div className="text-xs font-mono text-stone-500">{appItem.pkg}</div>
                       <div className="flex flex-wrap items-center gap-3 text-xs text-stone-700">
                         <span>
@@ -2987,14 +3008,18 @@ export function CustomerWebsiteApp() {
                     </div>
                     <a
                       href={safeDownloadUrl}
-                      download={appItem.fileName}
+                      download={isAvailable ? (verInfo.assetName || appItem.fileName) : undefined}
                       target="_blank"
                       rel="noreferrer"
                       data-testid={`download-${appItem.key}`}
                       className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-lg bg-[#0D0E11] text-[#D4AF37] text-xs font-bold hover:bg-[#1C1E26] transition-colors"
                     >
                       <Download className="w-4 h-4" />
-                      <span>{isAr ? appItem.ctaAr : appItem.ctaEn}</span>
+                      <span>
+                        {isAvailable
+                          ? (isAr ? appItem.ctaAr : appItem.ctaEn)
+                          : t('فتح صفحة الإصدارات على GitHub', 'Open GitHub Release Page')}
+                      </span>
                     </a>
                   </div>
                 );

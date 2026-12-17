@@ -91,7 +91,7 @@ export function SystemAdminApp() {
   const loadSysAdmin = useCallback(async () => {
     try {
       const session = await apiRequest<{ authenticated: boolean; user: AuthUserDto | null }>('/api/auth/session');
-      if (!session.authenticated || !session.user || (session.user.roleCode !== 'ADMIN' && session.user.roleCode !== 'SUPER_ADMIN')) {
+      if (!session.authenticated || !session.user || session.user.roleCode !== 'SUPER_ADMIN') {
         setUser(null);
         setLoading(false);
         return;
@@ -162,7 +162,7 @@ export function SystemAdminApp() {
     try {
       const res = await apiRequest<{ token: string }>('/api/auth/login', {
         method: 'POST',
-        body: { email: loginForm.email, password: loginForm.password, expectedPortal: 'ADMIN' },
+        body: { email: loginForm.email, password: loginForm.password, expectedPortal: 'SYSADMIN' },
       });
       setInMemoryToken(res.token);
       await loadSysAdmin();

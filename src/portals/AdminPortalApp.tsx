@@ -272,7 +272,7 @@ export function AdminPortalApp() {
       const idToken = await cred.user.getIdToken();
       const res = await apiRequest<{ token: string }>('/api/auth/firebase', {
         method: 'POST',
-        body: { idToken },
+        body: { idToken, expectedPortal: 'ADMIN' },
       });
       setInMemoryToken(res.token);
       await loadAdminData();

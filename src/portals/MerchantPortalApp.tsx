@@ -281,6 +281,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
             fullName: authForm.fullName,
             phone: authForm.phone,
             role: 'MERCHANT',
+            expectedPortal: 'MERCHANT',
             preferredLang: lang,
             storeNameAr: authForm.storeNameAr,
             storeNameEn: authForm.storeNameEn,

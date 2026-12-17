@@ -80,6 +80,9 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, onGuestBrowse }:
           rememberMe,
         },
       });
+      if (res.user?.roleCode !== 'CUSTOMER') {
+        throw new Error(t('هذا الحساب مخصص للعملاء فقط في هذا التطبيق.', 'This app is restricted to Customer accounts only.'));
+      }
       await setStoredToken(res.token);
       await setCachedUser(JSON.stringify(res.user));
       onAuthenticated(res.user);
@@ -111,8 +114,13 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, onGuestBrowse }:
           email: regEmail.trim().toLowerCase(),
           password: regPassword,
           role: 'CUSTOMER',
+          expectedPortal: 'CUSTOMER_APP',
+          preferredLang: lang,
         },
       });
+      if (res.user?.roleCode !== 'CUSTOMER') {
+        throw new Error(t('تعذر إتمام التسجيل كحساب عميل.', 'Unable to register as Customer role.'));
+      }
       await setStoredToken(res.token);
       await setCachedUser(JSON.stringify(res.user));
       onAuthenticated(res.user);

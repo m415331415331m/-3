@@ -13,7 +13,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
 import { apiRequest, flushGpsQueue, queueGpsPoint } from '../api/client';
@@ -61,6 +61,8 @@ export function DriverWorkspace({
 }: DriverWorkspaceProps) {
   const isAr = lang === 'ar';
   const t = useCallback((ar: string, en: string) => (isAr ? ar : en), [isAr]);
+  const insets = useSafeAreaInsets();
+  const scrollBottomPad = { paddingBottom: Math.max(insets.bottom, 16) + 28 };
 
   const [tab, setTab] = useState<DriverTab>('radar');
   const [loading, setLoading] = useState(true);
@@ -411,7 +413,7 @@ export function DriverWorkspace({
         ) : tab === 'radar' ? (
           <ScrollView
             style={styles.scroll}
-            contentContainerStyle={styles.scrollPad}
+            contentContainerStyle={[styles.scrollPad, scrollBottomPad]}
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); loadAll(); }} />}
           >
             <View style={styles.gpsCard}>
@@ -475,7 +477,7 @@ export function DriverWorkspace({
         ) : tab === 'tasks' ? (
           <ScrollView
             style={styles.scroll}
-            contentContainerStyle={styles.scrollPad}
+            contentContainerStyle={[styles.scrollPad, scrollBottomPad]}
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); loadAll(); }} />}
           >
             <Text style={styles.sectionTitle}>
@@ -563,7 +565,7 @@ export function DriverWorkspace({
             ) : null}
           </ScrollView>
         ) : tab === 'earnings' ? (
-          <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollPad}>
+          <ScrollView style={styles.scroll} contentContainerStyle={[styles.scrollPad, scrollBottomPad]}>
             <Text style={styles.sectionTitle}>{t('الأرباح ومحفظة المندوب', 'Courier Earnings & Wallet')}</Text>
 
             <View style={styles.walletCard}>
@@ -602,7 +604,7 @@ export function DriverWorkspace({
             </View>
           </ScrollView>
         ) : (
-          <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollPad}>
+          <ScrollView style={styles.scroll} contentContainerStyle={[styles.scrollPad, scrollBottomPad]}>
             <Text style={styles.sectionTitle}>{t('ملف المندوب والأمان والدعم', 'Driver Profile, Biometrics & Support')}</Text>
 
             <View style={styles.card}>

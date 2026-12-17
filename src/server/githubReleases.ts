@@ -20,19 +20,34 @@ export const DEFAULT_MOBILE_APK_URL = DEFAULT_CUSTOMER_APK_URL;
 export const DEFAULT_IOS_IPA_URL = DEFAULT_CUSTOMER_IOS_URL;
 export const DEFAULT_RELEASES_PAGE_URL = `https://github.com/${OFFICIAL_GITHUB_REPO}/releases/latest`;
 
+export const DEFAULT_LEGACY_APK_ASSET_NAME = 'MAWASIL-Mobile.apk';
+
 export interface LiveGithubReleaseMeta {
+  fromLiveApi?: boolean;
   tagName?: string;
   publishedAt?: string;
   releaseUrl?: string;
   customerApkUrl?: string;
+  customerApkTag?: string;
+  customerApkAssetName?: string;
   customerApkSizeBytes?: number;
+  customerApkIsFallbackUnified?: boolean;
   customerIpaUrl?: string;
+  customerIpaTag?: string;
+  customerIpaAssetName?: string;
   customerIpaSizeBytes?: number;
   driverApkUrl?: string;
+  driverApkTag?: string;
+  driverApkAssetName?: string;
   driverApkSizeBytes?: number;
+  driverApkIsFallbackUnified?: boolean;
   driverIpaUrl?: string;
+  driverIpaTag?: string;
+  driverIpaAssetName?: string;
   driverIpaSizeBytes?: number;
   exeAssetUrl?: string;
+  exeTag?: string;
+  exeAssetName?: string;
   exeSizeBytes?: number;
 }
 
@@ -72,6 +87,11 @@ function isAutoManagedGithubReleaseUrl(url: string): boolean {
   );
 }
 
+function extractVersionClean(tagName?: string): string | undefined {
+  if (!tagName) return undefined;
+  return tagName.replace(/^v/i, '').split('-')[0] || undefined;
+}
+
 export function mergeAppVersionsWithRelease(
   stored: Record<string, any> | undefined | null,
   liveRelease?: LiveGithubReleaseMeta | null,
@@ -90,37 +110,36 @@ export function mergeAppVersionsWithRelease(
   const drvIosCustomRaw = extractSafeHttpUrl(drvIosStored.downloadUrl || drvIosStored.ipaUrl);
   const desktopCustomRaw = extractSafeHttpUrl(desktopStored.downloadUrl || desktopStored.installerUrl);
 
-  const resolvedCustApkUrl =
-    (isAutoManagedGithubReleaseUrl(custAndCustomRaw) ? '' : custAndCustomRaw) ||
-    liveRelease?.customerApkUrl ||
-    DEFAULT_CUSTOMER_APK_URL;
-  const resolvedCustIpaUrl =
-    (isAutoManagedGithubReleaseUrl(custIosCustomRaw) ? '' : custIosCustomRaw) ||
-    liveRelease?.customerIpaUrl ||
-    DEFAULT_CUSTOMER_IOS_URL;
-  const resolvedDrvApkUrl =
-    (isAutoManagedGithubReleaseUrl(drvAndCustomRaw) ? '' : drvAndCustomRaw) ||
-    liveRelease?.driverApkUrl ||
-    DEFAULT_DRIVER_APK_URL;
-  const resolvedDrvIpaUrl =
-    (isAutoManagedGithubReleaseUrl(drvIosCustomRaw) ? '' : drvIosCustomRaw) ||
-    liveRelease?.driverIpaUrl ||
-    DEFAULT_DRIVER_IOS_URL;
-  const resolvedDesktopUrl =
-    (isAutoManagedGithubReleaseUrl(desktopCustomRaw) ? '' : desktopCustomRaw) ||
-    liveRelease?.exeAssetUrl ||
-    DEFAULT_DESKTOP_EXE_URL;
+  const custAndCustom = isAutoManagedGithubReleaseUrl(custAndCustomRaw) ? '' : custAndCustomRaw;
+  const custIosCustom = isAutoManagedGithubReleaseUrl(custIosCustomRaw) ? '' : custIosCustomRaw;
+  const drvAndCustom = isAutoManagedGithubReleaseUrl(drvAndCustomRaw) ? '' : drvAndCustomRaw;
+  const drvIosCustom = isAutoManagedGithubReleaseUrl(drvIosCustomRaw) ? '' : drvIosCustomRaw;
+  const desktopCustom = isAutoManagedGithubReleaseUrl(desktopCustomRaw) ? '' : desktopCustomRaw;
 
-  const liveVersionClean = liveRelease?.tagName
-    ? liveRelease.tagName.replace(/^v/i, '').split('-')[0] || undefined
-    : undefined;
+  const isLiveFeed = Boolean(liveRelease?.fromLiveApi);
+  const releasesPageFallback = liveRelease?.releaseUrl || DEFAULT_RELEASES_PAGE_URL;
+
+  const resolvedCustApkUrl = custAndCustom || liveRelease?.customerApkUrl || DEFAULT_CUSTOMER_APK_URL;
+  const resolvedDrvApkUrl = drvAndCustom || liveRelease?.driverApkUrl || DEFAULT_DRIVER_APK_URL;
+  const resolvedDesktopUrl = desktopCustom || liveRelease?.exeAssetUrl || DEFAULT_DESKTOP_EXE_URL;
+
+  const custIosAvailable = Boolean(custIosCustom || liveRelease?.customerIpaUrl || !isLiveFeed);
+  const resolvedCustIpaUrl = custIosCustom || liveRelease?.customerIpaUrl || (isLiveFeed ? releasesPageFallback : DEFAULT_CUSTOMER_IOS_URL);
+
+  const drvIosAvailable = Boolean(drvIosCustom || liveRelease?.driverIpaUrl || !isLiveFeed);
+  const resolvedDrvIpaUrl = drvIosCustom || liveRelease?.driverIpaUrl || (isLiveFeed ? releasesPageFallback : DEFAULT_DRIVER_IOS_URL);
+
+  const liveVersionClean = extractVersionClean(liveRelease?.tagName);
 
   const customerAndroid = {
-    version: liveVersionClean || custAndStored.version || '2.2.0',
-    releaseTag: liveRelease?.tagName || custAndStored.releaseTag || undefined,
+    version: extractVersionClean(liveRelease?.customerApkTag) || liveVersionClean || custAndStored.version || '2.2.0',
+    releaseTag: liveRelease?.customerApkTag || liveRelease?.tagName || custAndStored.releaseTag || undefined,
     buildCode: custAndStored.buildCode ?? custAndStored.build ?? 4,
     minRequired: custAndStored.minRequired || '2.0.0',
     packageId: custAndStored.packageId || 'com.mawasil.customer',
+    assetName: liveRelease?.customerApkAssetName || DEFAULT_CUSTOMER_APK_ASSET_NAME,
+    available: isLiveFeed ? Boolean(custAndCustom || liveRelease?.customerApkUrl) : true,
+    isFallbackUnified: Boolean(!custAndCustom && liveRelease?.customerApkIsFallbackUnified),
     downloadUrl: resolvedCustApkUrl,
     apkUrl: resolvedCustApkUrl,
     fileSizeBytes: liveRelease?.customerApkSizeBytes || custAndStored.fileSizeBytes || undefined,
@@ -130,24 +149,29 @@ export function mergeAppVersionsWithRelease(
   };
 
   const customerIos = {
-    version: liveVersionClean || custIosStored.version || '2.2.0',
-    releaseTag: liveRelease?.tagName || custIosStored.releaseTag || undefined,
+    version: extractVersionClean(liveRelease?.customerIpaTag) || liveVersionClean || custIosStored.version || '2.2.0',
+    releaseTag: liveRelease?.customerIpaTag || liveRelease?.tagName || custIosStored.releaseTag || undefined,
     buildNumber: custIosStored.buildNumber ?? 4,
     bundleIdentifier: custIosStored.bundleIdentifier || 'com.mawasil.customer',
+    assetName: liveRelease?.customerIpaAssetName || DEFAULT_CUSTOMER_IOS_ASSET_NAME,
+    available: custIosAvailable,
     downloadUrl: resolvedCustIpaUrl,
-    ipaUrl: resolvedCustIpaUrl,
-    fileSizeBytes: liveRelease?.customerIpaSizeBytes || custIosStored.fileSizeBytes || undefined,
+    ipaUrl: custIosAvailable ? resolvedCustIpaUrl : undefined,
+    fileSizeBytes: liveRelease?.customerIpaSizeBytes || (custIosAvailable ? custIosStored.fileSizeBytes : undefined) || undefined,
     releaseNotes:
       custIosStored.releaseNotes ||
       'Standalone MAWASIL Customer Apple iOS IPA with Face ID / Touch ID lock, 30-day saved login & instant ordering',
   };
 
   const driverAndroid = {
-    version: liveVersionClean || drvAndStored.version || '2.2.0',
-    releaseTag: liveRelease?.tagName || drvAndStored.releaseTag || undefined,
+    version: extractVersionClean(liveRelease?.driverApkTag) || liveVersionClean || drvAndStored.version || '2.2.0',
+    releaseTag: liveRelease?.driverApkTag || liveRelease?.tagName || drvAndStored.releaseTag || undefined,
     buildCode: drvAndStored.buildCode ?? drvAndStored.build ?? 4,
     minRequired: drvAndStored.minRequired || '2.0.0',
     packageId: drvAndStored.packageId || 'com.mawasil.driver',
+    assetName: liveRelease?.driverApkAssetName || DEFAULT_DRIVER_APK_ASSET_NAME,
+    available: isLiveFeed ? Boolean(drvAndCustom || liveRelease?.driverApkUrl) : true,
+    isFallbackUnified: Boolean(!drvAndCustom && liveRelease?.driverApkIsFallbackUnified),
     downloadUrl: resolvedDrvApkUrl,
     apkUrl: resolvedDrvApkUrl,
     fileSizeBytes: liveRelease?.driverApkSizeBytes || drvAndStored.fileSizeBytes || undefined,
@@ -157,24 +181,28 @@ export function mergeAppVersionsWithRelease(
   };
 
   const driverIos = {
-    version: liveVersionClean || drvIosStored.version || '2.2.0',
-    releaseTag: liveRelease?.tagName || drvIosStored.releaseTag || undefined,
+    version: extractVersionClean(liveRelease?.driverIpaTag) || liveVersionClean || drvIosStored.version || '2.2.0',
+    releaseTag: liveRelease?.driverIpaTag || liveRelease?.tagName || drvIosStored.releaseTag || undefined,
     buildNumber: drvIosStored.buildNumber ?? 4,
     bundleIdentifier: drvIosStored.bundleIdentifier || 'com.mawasil.driver',
+    assetName: liveRelease?.driverIpaAssetName || DEFAULT_DRIVER_IOS_ASSET_NAME,
+    available: drvIosAvailable,
     downloadUrl: resolvedDrvIpaUrl,
-    ipaUrl: resolvedDrvIpaUrl,
-    fileSizeBytes: liveRelease?.driverIpaSizeBytes || drvIosStored.fileSizeBytes || undefined,
+    ipaUrl: drvIosAvailable ? resolvedDrvIpaUrl : undefined,
+    fileSizeBytes: liveRelease?.driverIpaSizeBytes || (drvIosAvailable ? drvIosStored.fileSizeBytes : undefined) || undefined,
     releaseNotes:
       drvIosStored.releaseNotes ||
       'Standalone MAWASIL Driver Apple iOS IPA with Face ID lock, live dispatch alerts, GPS telemetry & instant earnings',
   };
 
   const desktopWindows = {
-    version: liveVersionClean || desktopStored.version || '2.2.0',
-    releaseTag: liveRelease?.tagName || desktopStored.releaseTag || undefined,
+    version: extractVersionClean(liveRelease?.exeTag) || liveVersionClean || desktopStored.version || '2.2.0',
+    releaseTag: liveRelease?.exeTag || liveRelease?.tagName || desktopStored.releaseTag || undefined,
     build: desktopStored.build ?? 4,
     channel: desktopStored.channel || 'stable',
     packageId: desktopStored.packageId || 'com.mawasil.desktop',
+    assetName: liveRelease?.exeAssetName || DEFAULT_EXE_ASSET_NAME,
+    available: isLiveFeed ? Boolean(desktopCustom || liveRelease?.exeAssetUrl) : true,
     downloadUrl: resolvedDesktopUrl,
     installerUrl: resolvedDesktopUrl,
     fileSizeBytes: liveRelease?.exeSizeBytes || desktopStored.fileSizeBytes || undefined,
@@ -185,7 +213,7 @@ export function mergeAppVersionsWithRelease(
 
   return {
     ...base,
-    releasesPageUrl: liveRelease?.releaseUrl || DEFAULT_RELEASES_PAGE_URL,
+    releasesPageUrl: releasesPageFallback,
     latestTag: liveRelease?.tagName || custAndStored.releaseTag || undefined,
     publishedAt: liveRelease?.publishedAt || undefined,
     autoUpdatedFromRepo: OFFICIAL_GITHUB_REPO,
@@ -204,6 +232,20 @@ export function mergeAppVersionsWithRelease(
 let cachedRelease: { fetchedAt: number; data: LiveGithubReleaseMeta | null } | null = null;
 const CACHE_TTL_MS = 30 * 1000;
 
+function findAssetAcrossReleases(
+  releases: GithubReleaseApiResponse[],
+  predicate: (nameLower: string, asset: GithubReleaseApiAsset) => boolean,
+): { release: GithubReleaseApiResponse; asset: GithubReleaseApiAsset } | null {
+  for (const rel of releases) {
+    const assets = Array.isArray(rel.assets) ? rel.assets : [];
+    const hit = assets.find((a) => predicate(String(a.name || '').toLowerCase(), a));
+    if (hit && extractSafeHttpUrl(hit.browser_download_url)) {
+      return { release: rel, asset: hit };
+    }
+  }
+  return null;
+}
+
 export async function getLatestGithubReleaseMeta(options?: { forceRefresh?: boolean }): Promise<LiveGithubReleaseMeta | null> {
   const now = Date.now();
   if (!options?.forceRefresh && cachedRelease && now - cachedRelease.fetchedAt < CACHE_TTL_MS) {
@@ -211,9 +253,9 @@ export async function getLatestGithubReleaseMeta(options?: { forceRefresh?: bool
   }
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 3000);
+  const timeout = setTimeout(() => controller.abort(), 3500);
   try {
-    const res = await fetch(`https://api.github.com/repos/${OFFICIAL_GITHUB_REPO}/releases?per_page=8`, {
+    const res = await fetch(`https://api.github.com/repos/${OFFICIAL_GITHUB_REPO}/releases?per_page=10`, {
       headers: {
         Accept: 'application/vnd.github+json',
         'User-Agent': 'MAWASIL-GOLD-Server/2.2',
@@ -226,7 +268,7 @@ export async function getLatestGithubReleaseMeta(options?: { forceRefresh?: bool
     }
     const list = (await res.json()) as GithubReleaseApiResponse[];
     const releases = Array.isArray(list) ? list.filter((r) => !r.draft && !r.prerelease) : [];
-    const newestWithAssets =
+    const primaryRelease =
       releases.find((r) =>
         (r.assets || []).some((a) => {
           const n = String(a.name || '').toLowerCase();
@@ -234,44 +276,72 @@ export async function getLatestGithubReleaseMeta(options?: { forceRefresh?: bool
         }),
       ) ?? releases[0];
 
-    if (!newestWithAssets) {
+    if (!primaryRelease) {
       cachedRelease = { fetchedAt: now, data: cachedRelease?.data ?? null };
       return cachedRelease.data;
     }
 
-    const assets = Array.isArray(newestWithAssets.assets) ? newestWithAssets.assets : [];
-    const custApk =
-      assets.find((a) => a.name === DEFAULT_CUSTOMER_APK_ASSET_NAME) ??
-      assets.find((a) => /customer.*\.apk$/i.test(String(a.name || ''))) ??
-      assets.find((a) => String(a.name || '').toLowerCase().endsWith('.apk') && !/driver/i.test(String(a.name || '')));
-    const custIpa =
-      assets.find((a) => a.name === DEFAULT_CUSTOMER_IOS_ASSET_NAME) ??
-      assets.find((a) => /customer.*\.ipa$/i.test(String(a.name || ''))) ??
-      assets.find((a) => String(a.name || '').toLowerCase().endsWith('.ipa') && !/driver/i.test(String(a.name || '')));
-    const drvApk =
-      assets.find((a) => a.name === DEFAULT_DRIVER_APK_ASSET_NAME) ??
-      assets.find((a) => /driver.*\.apk$/i.test(String(a.name || '')));
-    const drvIpa =
-      assets.find((a) => a.name === DEFAULT_DRIVER_IOS_ASSET_NAME) ??
-      assets.find((a) => /driver.*\.ipa$/i.test(String(a.name || '')));
-    const exeAsset =
-      assets.find((a) => a.name === DEFAULT_EXE_ASSET_NAME) ??
-      assets.find((a) => String(a.name || '').toLowerCase().endsWith('.exe'));
+    const custApkDedicated = findAssetAcrossReleases(
+      releases,
+      (n) => n === DEFAULT_CUSTOMER_APK_ASSET_NAME.toLowerCase() || /customer.*\.apk$/i.test(n),
+    );
+    const drvApkDedicated = findAssetAcrossReleases(
+      releases,
+      (n) => n === DEFAULT_DRIVER_APK_ASSET_NAME.toLowerCase() || /driver.*\.apk$/i.test(n),
+    );
+    const legacyApkMatch = findAssetAcrossReleases(
+      releases,
+      (n) =>
+        n === DEFAULT_LEGACY_APK_ASSET_NAME.toLowerCase() ||
+        (n.endsWith('.apk') && !/customer/i.test(n) && !/driver/i.test(n)),
+    );
+
+    const custIpaMatch = findAssetAcrossReleases(
+      releases,
+      (n) =>
+        n === DEFAULT_CUSTOMER_IOS_ASSET_NAME.toLowerCase() ||
+        /customer.*\.ipa$/i.test(n) ||
+        (n.endsWith('.ipa') && !/driver/i.test(n)),
+    );
+    const drvIpaMatch = findAssetAcrossReleases(
+      releases,
+      (n) => n === DEFAULT_DRIVER_IOS_ASSET_NAME.toLowerCase() || /driver.*\.ipa$/i.test(n),
+    );
+    const exeMatch = findAssetAcrossReleases(
+      releases,
+      (n) => n === DEFAULT_EXE_ASSET_NAME.toLowerCase() || n.endsWith('.exe'),
+    );
+
+    const resolvedCustApk = custApkDedicated ?? legacyApkMatch;
+    const resolvedDrvApk = drvApkDedicated ?? legacyApkMatch;
 
     const meta: LiveGithubReleaseMeta = {
-      tagName: newestWithAssets.tag_name,
-      publishedAt: newestWithAssets.published_at,
-      releaseUrl: newestWithAssets.html_url || DEFAULT_RELEASES_PAGE_URL,
-      customerApkUrl: extractSafeHttpUrl(custApk?.browser_download_url) || DEFAULT_CUSTOMER_APK_URL,
-      customerApkSizeBytes: typeof custApk?.size === 'number' ? custApk.size : undefined,
-      customerIpaUrl: extractSafeHttpUrl(custIpa?.browser_download_url) || DEFAULT_CUSTOMER_IOS_URL,
-      customerIpaSizeBytes: typeof custIpa?.size === 'number' ? custIpa.size : undefined,
-      driverApkUrl: extractSafeHttpUrl(drvApk?.browser_download_url) || DEFAULT_DRIVER_APK_URL,
-      driverApkSizeBytes: typeof drvApk?.size === 'number' ? drvApk.size : undefined,
-      driverIpaUrl: extractSafeHttpUrl(drvIpa?.browser_download_url) || DEFAULT_DRIVER_IOS_URL,
-      driverIpaSizeBytes: typeof drvIpa?.size === 'number' ? drvIpa.size : undefined,
-      exeAssetUrl: extractSafeHttpUrl(exeAsset?.browser_download_url) || DEFAULT_DESKTOP_EXE_URL,
-      exeSizeBytes: typeof exeAsset?.size === 'number' ? exeAsset.size : undefined,
+      fromLiveApi: true,
+      tagName: primaryRelease.tag_name,
+      publishedAt: primaryRelease.published_at,
+      releaseUrl: primaryRelease.html_url || DEFAULT_RELEASES_PAGE_URL,
+      customerApkUrl: extractSafeHttpUrl(resolvedCustApk?.asset.browser_download_url) || undefined,
+      customerApkTag: resolvedCustApk?.release.tag_name,
+      customerApkAssetName: resolvedCustApk?.asset.name || undefined,
+      customerApkSizeBytes: typeof resolvedCustApk?.asset.size === 'number' ? resolvedCustApk.asset.size : undefined,
+      customerApkIsFallbackUnified: !custApkDedicated && Boolean(legacyApkMatch),
+      customerIpaUrl: extractSafeHttpUrl(custIpaMatch?.asset.browser_download_url) || undefined,
+      customerIpaTag: custIpaMatch?.release.tag_name,
+      customerIpaAssetName: custIpaMatch?.asset.name || undefined,
+      customerIpaSizeBytes: typeof custIpaMatch?.asset.size === 'number' ? custIpaMatch.asset.size : undefined,
+      driverApkUrl: extractSafeHttpUrl(resolvedDrvApk?.asset.browser_download_url) || undefined,
+      driverApkTag: resolvedDrvApk?.release.tag_name,
+      driverApkAssetName: resolvedDrvApk?.asset.name || undefined,
+      driverApkSizeBytes: typeof resolvedDrvApk?.asset.size === 'number' ? resolvedDrvApk.asset.size : undefined,
+      driverApkIsFallbackUnified: !drvApkDedicated && Boolean(legacyApkMatch),
+      driverIpaUrl: extractSafeHttpUrl(drvIpaMatch?.asset.browser_download_url) || undefined,
+      driverIpaTag: drvIpaMatch?.release.tag_name,
+      driverIpaAssetName: drvIpaMatch?.asset.name || undefined,
+      driverIpaSizeBytes: typeof drvIpaMatch?.asset.size === 'number' ? drvIpaMatch.asset.size : undefined,
+      exeAssetUrl: extractSafeHttpUrl(exeMatch?.asset.browser_download_url) || undefined,
+      exeTag: exeMatch?.release.tag_name,
+      exeAssetName: exeMatch?.asset.name || undefined,
+      exeSizeBytes: typeof exeMatch?.asset.size === 'number' ? exeMatch.asset.size : undefined,
     };
     cachedRelease = { fetchedAt: now, data: meta };
     return meta;

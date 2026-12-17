@@ -126,6 +126,7 @@ export default function DesktopApp() {
 
   const isMerchantRole = user?.roleCode === 'MERCHANT' || user?.roleCode === 'MERCHANT_STAFF';
   const isSuperAdmin = user?.roleCode === 'SUPER_ADMIN';
+  const isOpsAdmin = user?.roleCode === 'ADMIN' || isSuperAdmin;
 
   return (
     <div style={{ minHeight: '100vh', height: '100vh', display: 'flex', flexDirection: 'column', background: '#0D0E11', color: '#FAF9F7' }}>
@@ -279,7 +280,7 @@ export default function DesktopApp() {
           }}
           onError={setError}
         />
-      ) : adminViewMode === 'sysadmin' && isSuperAdmin ? (
+      ) : isOpsAdmin && adminViewMode === 'sysadmin' && isSuperAdmin ? (
         <SysAdminWorkspace
           lang={lang}
           apiCall={apiCall}
@@ -289,7 +290,7 @@ export default function DesktopApp() {
           }}
           onError={setError}
         />
-      ) : (
+      ) : isOpsAdmin ? (
         <AdminWorkspace
           lang={lang}
           siteConfig={siteConfig}
@@ -303,6 +304,22 @@ export default function DesktopApp() {
           }}
           onError={setError}
         />
+      ) : (
+        <main style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+          <div style={{ maxWidth: 420, background: '#16181D', border: '1px solid #374151', borderRadius: 16, padding: 24, textAlign: 'center' }}>
+            <h2 style={{ margin: '0 0 8px', color: '#F87171' }}>{t('دور غير مخول لتطبيق سطح المكتب', 'Unauthorized Role')}</h2>
+            <p style={{ fontSize: 13, color: '#D1D5DB', marginBottom: 16 }}>
+              {t('تطبيق سطح المكتب مخصص للتجار وإدارة العمليات وإدارة النظام فقط.', 'Desktop console is restricted to Merchant and Admin accounts.')}
+            </p>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              style={{ padding: '10px 18px', borderRadius: 8, border: 'none', background: '#C59B27', color: '#0D0E11', fontWeight: 700, cursor: 'pointer' }}
+            >
+              {t('تسجيل الخروج', 'Sign Out')}
+            </button>
+          </div>
+        </main>
       )}
     </div>
   );

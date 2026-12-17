@@ -368,6 +368,121 @@ export function createApiRouter() {
     });
   });
 
+  function checkExpectedPortalRole(expectedPortal: string | undefined, roleCode: string): { status: number; body: Record<string, string> } | null {
+    const portal = String(expectedPortal || '').trim().toUpperCase();
+    if (!portal) return null;
+    if (portal === 'CUSTOMER_APP' && roleCode !== 'CUSTOMER') {
+      const isDriverRole = roleCode === 'DRIVER';
+      const isAdminRole = ['ADMIN', 'SUPER_ADMIN'].includes(roleCode);
+      return {
+        status: 403,
+        body: {
+          errorCode: isDriverRole ? 'DRIVER_ACCOUNT_DRIVER_APP_ONLY' : isAdminRole ? 'ADMIN_ACCOUNT_DESKTOP_ONLY' : 'MERCHANT_ACCOUNT_DESKTOP_ONLY',
+          error: isDriverRole
+            ? 'This Driver account only signs into MAWASIL Driver App. Use a Customer account or register as a Customer here.'
+            : isAdminRole
+              ? 'This Administration account is for MAWASIL Desktop only. Please sign in or create a Customer account.'
+              : 'This Merchant account is for MAWASIL Desktop only. Please sign in or create a Customer account.',
+          errorAr: isDriverRole
+            ? 'هذا الحساب مسجل كمندوب توصيل ويُستخدم في تطبيق المندوب (MAWASIL Driver) فقط — يرجى تسجيل الدخول بحساب عميل أو إنشاء حساب جديد هنا.'
+            : isAdminRole
+              ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج MAWASIL Desktop فقط — يرجى تسجيل الدخول أو إنشاء حساب عميل هنا.'
+              : 'هذا الحساب مخصص للتاجر في برنامج MAWASIL Desktop فقط — يرجى تسجيل الدخول أو إنشاء حساب عميل هنا.',
+        },
+      };
+    }
+    if (portal === 'DRIVER_APP' && roleCode !== 'DRIVER') {
+      const isCustomerRole = roleCode === 'CUSTOMER';
+      const isAdminRole = ['ADMIN', 'SUPER_ADMIN'].includes(roleCode);
+      return {
+        status: 403,
+        body: {
+          errorCode: isCustomerRole ? 'CUSTOMER_ACCOUNT_CUSTOMER_APP_ONLY' : isAdminRole ? 'ADMIN_ACCOUNT_DESKTOP_ONLY' : 'MERCHANT_ACCOUNT_DESKTOP_ONLY',
+          error: isCustomerRole
+            ? 'This Customer account only signs into MAWASIL Customer App or Web. Please sign in or register as a Driver here.'
+            : isAdminRole
+              ? 'This Administration account is for MAWASIL Desktop only. Please sign in or apply as a Driver.'
+              : 'This Merchant account is for MAWASIL Desktop only. Please sign in or apply as a Driver.',
+          errorAr: isCustomerRole
+            ? 'هذا الحساب مسجل كعميل ويُستخدم في تطبيق العميل (MAWASIL Customer) أو الموقع فقط — يرجى تسجيل الدخول بحساب مندوب أو تقديم طلب انضمام كمندوب.'
+            : isAdminRole
+              ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج MAWASIL Desktop فقط — يرجى تسجيل الدخول بحساب مندوب هنا.'
+              : 'هذا الحساب مخصص للتاجر في برنامج MAWASIL Desktop فقط — يرجى تسجيل الدخول بحساب مندوب هنا.',
+        },
+      };
+    }
+    if (portal === 'MOBILE' && !['CUSTOMER', 'DRIVER'].includes(roleCode)) {
+      const isAdminRole = ['ADMIN', 'SUPER_ADMIN'].includes(roleCode);
+      return {
+        status: 403,
+        body: {
+          errorCode: isAdminRole ? 'ADMIN_ACCOUNT_DESKTOP_ONLY' : 'MERCHANT_ACCOUNT_DESKTOP_ONLY',
+          error: isAdminRole
+            ? 'This is an Administration account for MAWASIL Desktop only. Use a Customer or Driver account in the mobile app.'
+            : 'This is a Merchant account for MAWASIL Desktop only. Use a Customer or Driver account in the mobile app.',
+          errorAr: isAdminRole
+            ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج MAWASIL Desktop فقط ولا يُستخدم في تطبيق الجوال — يرجى الدخول أو إنشاء حساب عميل أو مندوب.'
+            : 'هذا الحساب مخصص للتاجر في برنامج MAWASIL Desktop فقط ولا يُستخدم في تطبيق الجوال — يرجى الدخول أو إنشاء حساب عميل أو مندوب.',
+        },
+      };
+    }
+    if (portal === 'MERCHANT' && !['MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'].includes(roleCode)) {
+      return {
+        status: 403,
+        body: {
+          error: 'This account does not belong to MAWASIL MERCHANT',
+          errorAr: 'هذا الحساب غير مخوّل للدخول إلى بوابة التاجر',
+        },
+      };
+    }
+    if (portal === 'DRIVER' && !['DRIVER', 'ADMIN', 'SUPER_ADMIN'].includes(roleCode)) {
+      return {
+        status: 403,
+        body: {
+          error: 'This account does not belong to MAWASIL DRIVER',
+          errorAr: 'هذا الحساب غير مخوّل للدخول إلى تطبيق المندوب',
+        },
+      };
+    }
+    if (portal === 'ADMIN' && !['ADMIN', 'SUPER_ADMIN'].includes(roleCode)) {
+      return {
+        status: 403,
+        body: {
+          error: 'Admin authorization required',
+          errorAr: 'يتطلب هذا القسم صلاحية إدارة المنصة',
+        },
+      };
+    }
+    if (portal === 'SYSADMIN' && roleCode !== 'SUPER_ADMIN') {
+      return {
+        status: 403,
+        body: {
+          error: 'System Admin authorization required (SUPER_ADMIN only)',
+          errorAr: 'هذه البوابة محصورة للمدير العام للنظام (SUPER_ADMIN) فقط',
+        },
+      };
+    }
+    if (portal === 'DESKTOP' && !['MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'].includes(roleCode)) {
+      return {
+        status: 403,
+        body: {
+          error: 'Desktop console is restricted to Merchant, Operations Admin, and System Admin roles',
+          errorAr: 'تطبيق سطح المكتب مخصص للتجار وإدارة العمليات وإدارة النظام فقط',
+        },
+      };
+    }
+    if (portal === 'WEB' && roleCode !== 'CUSTOMER') {
+      return {
+        status: 403,
+        body: {
+          error: 'Public web portal is restricted to Customer accounts. Partners and staff use MAWASIL Desktop or Mobile.',
+          errorAr: 'البوابة العامة للويب مخصصة للعملاء فقط. للتجار والإدارة يرجى استخدام برنامج سطح المكتب MAWASIL Desktop، وللمندوب تطبيق الجوال.',
+        },
+      };
+    }
+    return null;
+  }
+
   async function handleRegister(req: express.Request, res: express.Response, forcedRole?: 'CUSTOMER' | 'MERCHANT' | 'DRIVER') {
     const body = req.body as {
       email?: string;
@@ -378,6 +493,7 @@ export function createApiRouter() {
       phone?: string;
       mobile?: string;
       role?: string;
+      expectedPortal?: string;
       preferredLang?: string;
       storeNameAr?: string;
       storeNameEn?: string;
@@ -420,6 +536,12 @@ export function createApiRouter() {
         error: 'Self-registration is restricted to CUSTOMER, MERCHANT, or DRIVER',
         errorAr: 'التسجيل الذاتي متاح فقط لحسابات العميل أو التاجر أو المندوب',
       });
+      return;
+    }
+
+    const portalMismatch = checkExpectedPortalRole(body.expectedPortal, requestedRole);
+    if (portalMismatch) {
+      res.status(portalMismatch.status).json(portalMismatch.body);
       return;
     }
 
@@ -641,64 +763,12 @@ export function createApiRouter() {
     }
 
     const roleCode = record.roleCode === 'COURIER' ? 'DRIVER' : record.roleCode;
-    if (body.expectedPortal === 'CUSTOMER_APP' && roleCode !== 'CUSTOMER') {
-      const isDriverRole = roleCode === 'DRIVER';
-      const isAdminRole = ['ADMIN', 'SUPER_ADMIN'].includes(roleCode);
-      res.status(403).json({
-        errorCode: isDriverRole
-          ? 'DRIVER_ACCOUNT_DRIVER_APP_ONLY'
-          : isAdminRole
-            ? 'ADMIN_ACCOUNT_DESKTOP_ONLY'
-            : 'MERCHANT_ACCOUNT_DESKTOP_ONLY',
-        error: isDriverRole
-          ? 'This Driver account only signs into MAWASIL Driver App. Use a Customer account or register as a Customer here.'
-          : isAdminRole
-            ? 'This Administration account is for MAWASIL Desktop only. Please sign in or create a Customer account.'
-            : 'This Merchant account is for MAWASIL Desktop only. Please sign in or create a Customer account.',
-        errorAr: isDriverRole
-          ? 'هذا الحساب مسجل كمندوب توصيل ويُستخدم في تطبيق المندوب (MAWASIL Driver) فقط — يرجى تسجيل الدخول بحساب عميل أو إنشاء حساب جديد هنا.'
-          : isAdminRole
-            ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج MAWASIL Desktop فقط — يرجى تسجيل الدخول أو إنشاء حساب عميل هنا.'
-            : 'هذا الحساب مخصص للتاجر في برنامج MAWASIL Desktop فقط — يرجى تسجيل الدخول أو إنشاء حساب عميل هنا.',
-      });
-      return;
-    }
-
-    if (body.expectedPortal === 'DRIVER_APP' && roleCode !== 'DRIVER') {
-      const isCustomerRole = roleCode === 'CUSTOMER';
-      const isAdminRole = ['ADMIN', 'SUPER_ADMIN'].includes(roleCode);
-      res.status(403).json({
-        errorCode: isCustomerRole
-          ? 'CUSTOMER_ACCOUNT_CUSTOMER_APP_ONLY'
-          : isAdminRole
-            ? 'ADMIN_ACCOUNT_DESKTOP_ONLY'
-            : 'MERCHANT_ACCOUNT_DESKTOP_ONLY',
-        error: isCustomerRole
-          ? 'This Customer account only signs into MAWASIL Customer App or Web. Please sign in or register as a Driver here.'
-          : isAdminRole
-            ? 'This Administration account is for MAWASIL Desktop only. Please sign in or apply as a Driver.'
-            : 'This Merchant account is for MAWASIL Desktop only. Please sign in or apply as a Driver.',
-        errorAr: isCustomerRole
-          ? 'هذا الحساب مسجل كعميل ويُستخدم في تطبيق العميل (MAWASIL Customer) أو الموقع فقط — يرجى تسجيل الدخول بحساب مندوب أو تقديم طلب انضمام كمندوب.'
-          : isAdminRole
-            ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج MAWASIL Desktop فقط — يرجى تسجيل الدخول بحساب مندوب هنا.'
-            : 'هذا الحساب مخصص للتاجر في برنامج MAWASIL Desktop فقط — يرجى تسجيل الدخول بحساب مندوب هنا.',
-      });
-      return;
-    }
-
-    if (body.expectedPortal === 'MOBILE' && !['CUSTOMER', 'DRIVER'].includes(roleCode)) {
-      const isAdminRole = ['ADMIN', 'SUPER_ADMIN'].includes(roleCode);
-      res.status(403).json({
-        errorCode: isAdminRole ? 'ADMIN_ACCOUNT_DESKTOP_ONLY' : 'MERCHANT_ACCOUNT_DESKTOP_ONLY',
-        error: isAdminRole
-          ? 'This is an Administration account for MAWASIL Desktop only. Use a Customer or Driver account in the mobile app.'
-          : 'This is a Merchant account for MAWASIL Desktop only. Use a Customer or Driver account in the mobile app.',
-        errorAr: isAdminRole
-          ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج MAWASIL Desktop فقط ولا يُستخدم في تطبيق الجوال — يرجى الدخول أو إنشاء حساب عميل أو مندوب.'
-          : 'هذا الحساب مخصص للتاجر في برنامج MAWASIL Desktop فقط ولا يُستخدم في تطبيق الجوال — يرجى الدخول أو إنشاء حساب عميل أو مندوب.',
-      });
-      return;
+    if (body.expectedPortal && ['CUSTOMER_APP', 'DRIVER_APP', 'MOBILE'].includes(body.expectedPortal)) {
+      const mobilePortalCheck = checkExpectedPortalRole(body.expectedPortal, roleCode);
+      if (mobilePortalCheck) {
+        res.status(mobilePortalCheck.status).json(mobilePortalCheck.body);
+        return;
+      }
     }
 
     const envAdminPasscode = process.env['ADMIN_BOOT_PASSCODE']?.trim();
@@ -720,39 +790,9 @@ export function createApiRouter() {
       return;
     }
 
-    if (body.expectedPortal === 'MERCHANT' && !['MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'].includes(roleCode)) {
-      res.status(403).json({
-        error: 'This account does not belong to MAWASIL MERCHANT',
-        errorAr: 'هذا الحساب غير مخوّل للدخول إلى بوابة التاجر',
-      });
-      return;
-    }
-    if (body.expectedPortal === 'DRIVER' && !['DRIVER', 'ADMIN', 'SUPER_ADMIN'].includes(roleCode)) {
-      res.status(403).json({
-        error: 'This account does not belong to MAWASIL DRIVER',
-        errorAr: 'هذا الحساب غير مخوّل للدخول إلى تطبيق المندوب',
-      });
-      return;
-    }
-    if (body.expectedPortal === 'ADMIN' && !['ADMIN', 'SUPER_ADMIN'].includes(roleCode)) {
-      res.status(403).json({
-        error: 'Admin authorization required',
-        errorAr: 'يتطلب هذا القسم صلاحية إدارة المنصة',
-      });
-      return;
-    }
-    if (body.expectedPortal === 'DESKTOP' && !['MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'].includes(roleCode)) {
-      res.status(403).json({
-        error: 'Desktop console is restricted to Merchant, Operations Admin, and System Admin roles',
-        errorAr: 'تطبيق سطح المكتب مخصص للتجار وإدارة العمليات وإدارة النظام فقط',
-      });
-      return;
-    }
-    if (body.expectedPortal === 'WEB' && roleCode !== 'CUSTOMER') {
-      res.status(403).json({
-        error: 'Public web portal is restricted to Customer accounts. Partners and staff use MAWASIL Desktop or Mobile.',
-        errorAr: 'البوابة العامة للويب مخصصة للعملاء فقط. للتجار والإدارة يرجى استخدام برنامج سطح المكتب MAWASIL Desktop، وللمندوب تطبيق الجوال.',
-      });
+    const postPasswordPortalCheck = checkExpectedPortalRole(body.expectedPortal, roleCode);
+    if (postPasswordPortalCheck) {
+      res.status(postPasswordPortalCheck.status).json(postPasswordPortalCheck.body);
       return;
     }
 
@@ -784,7 +824,8 @@ export function createApiRouter() {
 
   router.post('/auth/firebase', async (req, res) => {
     const authHeader = req.headers.authorization;
-    const bodyToken = (req.body as { idToken?: string })?.idToken;
+    const body = (req.body || {}) as { idToken?: string; expectedPortal?: string };
+    const bodyToken = body.idToken;
     const idToken =
       authHeader && authHeader.startsWith('Bearer ')
         ? authHeader.slice('Bearer '.length).trim()
@@ -815,6 +856,11 @@ export function createApiRouter() {
 
       if (!userRecord) {
         const targetRoleCode = email === 'saeed.mamri2017@gmail.com' ? 'SUPER_ADMIN' : 'CUSTOMER';
+        const portalMismatchNew = checkExpectedPortalRole(body.expectedPortal, targetRoleCode);
+        if (portalMismatchNew) {
+          res.status(portalMismatchNew.status).json(portalMismatchNew.body);
+          return;
+        }
         const [roleRow] = await db.select().from(roles).where(eq(roles.code, targetRoleCode)).limit(1);
         const [inserted] = await db
           .insert(users)
@@ -840,12 +886,19 @@ export function createApiRouter() {
         await db.update(users).set({ uid: decoded.uid }).where(eq(users.id, userRecord.id));
       }
 
+      const resolvedRole = roleCode || 'CUSTOMER';
+      const portalMismatchExisting = checkExpectedPortalRole(body.expectedPortal, resolvedRole);
+      if (portalMismatchExisting) {
+        res.status(portalMismatchExisting.status).json(portalMismatchExisting.body);
+        return;
+      }
+
       const signed = signSessionToken({
         userId: userRecord.id,
         email: userRecord.email,
-        roleCode: roleCode || 'CUSTOMER',
+        roleCode: resolvedRole,
       });
-      await persistSessionRecord(userRecord.id, signed.jti, signed.expiresAt, 'FIREBASE', req);
+      await persistSessionRecord(userRecord.id, signed.jti, signed.expiresAt, body.expectedPortal || 'FIREBASE', req);
       setSessionCookie(res, signed.token);
 
       res.json({
@@ -855,7 +908,7 @@ export function createApiRouter() {
           email: userRecord.email,
           fullName: userRecord.fullName,
           phone: userRecord.phone ?? '',
-          roleCode: roleCode || 'CUSTOMER',
+          roleCode: resolvedRole,
           preferredLang: userRecord.preferredLang,
         },
       });
@@ -1151,7 +1204,7 @@ export function createApiRouter() {
   // ---------------------------------------------------------------------------
   // 4. CUSTOMER ROUTES
   // ---------------------------------------------------------------------------
-  router.get('/customer/addresses', requireAuth, async (req: AuthRequest, res) => {
+  router.get('/customer/addresses', requireAuth, requireRole('CUSTOMER'), async (req: AuthRequest, res) => {
     const customer = await ensureCustomerRow(req.authUser!);
     const list = await db
       .select()
@@ -1161,7 +1214,7 @@ export function createApiRouter() {
     res.json({ addresses: list });
   });
 
-  router.post('/customer/addresses', requireAuth, async (req: AuthRequest, res) => {
+  router.post('/customer/addresses', requireAuth, requireRole('CUSTOMER'), async (req: AuthRequest, res) => {
     const customer = await ensureCustomerRow(req.authUser!);
     const body = req.body as {
       label?: string;
@@ -1209,7 +1262,7 @@ export function createApiRouter() {
     res.status(201).json({ address: created });
   });
 
-  router.patch('/customer/addresses/:id', requireAuth, async (req: AuthRequest, res) => {
+  router.patch('/customer/addresses/:id', requireAuth, requireRole('CUSTOMER'), async (req: AuthRequest, res) => {
     const addrId = parsePositiveId(req.params.id);
     if (!addrId) {
       res.status(400).json({ error: 'Invalid address ID' });
@@ -1257,7 +1310,7 @@ export function createApiRouter() {
     res.json({ address: updated });
   });
 
-  router.delete('/customer/addresses/:id', requireAuth, async (req: AuthRequest, res) => {
+  router.delete('/customer/addresses/:id', requireAuth, requireRole('CUSTOMER'), async (req: AuthRequest, res) => {
     const addrId = parsePositiveId(req.params.id);
     if (!addrId) {
       res.status(400).json({ error: 'Invalid address ID' });
@@ -1270,7 +1323,7 @@ export function createApiRouter() {
     res.json({ ok: true });
   });
 
-  router.get('/customer/favorites', requireAuth, async (req: AuthRequest, res) => {
+  router.get('/customer/favorites', requireAuth, requireRole('CUSTOMER'), async (req: AuthRequest, res) => {
     const customer = await ensureCustomerRow(req.authUser!);
     const favRows = await db
       .select({
@@ -1287,7 +1340,7 @@ export function createApiRouter() {
     });
   });
 
-  router.post('/customer/favorites/:storeId', requireAuth, async (req: AuthRequest, res) => {
+  router.post('/customer/favorites/:storeId', requireAuth, requireRole('CUSTOMER'), async (req: AuthRequest, res) => {
     const storeId = parsePositiveId(req.params.storeId);
     if (!storeId) {
       res.status(400).json({ error: 'Invalid store ID' });
@@ -1310,7 +1363,7 @@ export function createApiRouter() {
     res.json({ isFavorite: true });
   });
 
-  router.get('/customer/orders', requireAuth, async (req: AuthRequest, res) => {
+  router.get('/customer/orders', requireAuth, requireRole('CUSTOMER'), async (req: AuthRequest, res) => {
     const customer = await ensureCustomerRow(req.authUser!);
     const customerOrders = await db
       .select()
@@ -1367,7 +1420,7 @@ export function createApiRouter() {
     res.json({ orders: enriched });
   });
 
-  router.get('/customer/orders/:id', requireAuth, async (req: AuthRequest, res) => {
+  router.get('/customer/orders/:id', requireAuth, requireRole('CUSTOMER', 'ADMIN', 'SUPER_ADMIN'), async (req: AuthRequest, res) => {
     const orderId = parsePositiveId(req.params.id);
     if (!orderId) {
       res.status(400).json({ error: 'Invalid order ID' });
@@ -1437,7 +1490,7 @@ export function createApiRouter() {
     });
   });
 
-  router.post('/customer/orders', requireAuth, async (req: AuthRequest, res) => {
+  router.post('/customer/orders', requireAuth, requireRole('CUSTOMER'), async (req: AuthRequest, res) => {
     const authUser = req.authUser!;
     const customer = await ensureCustomerRow(authUser);
 
@@ -1771,7 +1824,7 @@ export function createApiRouter() {
     res.status(201).json({ order: createdOrder, pricing });
   });
 
-  router.post('/customer/orders/:id/reorder', requireAuth, async (req: AuthRequest, res) => {
+  router.post('/customer/orders/:id/reorder', requireAuth, requireRole('CUSTOMER'), async (req: AuthRequest, res) => {
     const orderId = parsePositiveId(req.params.id);
     if (!orderId) {
       res.status(400).json({ error: 'Invalid order ID' });
@@ -1811,7 +1864,7 @@ export function createApiRouter() {
     res.json({ store, cartItems });
   });
 
-  router.post('/customer/orders/:id/cancel', requireAuth, async (req: AuthRequest, res) => {
+  router.post('/customer/orders/:id/cancel', requireAuth, requireRole('CUSTOMER'), async (req: AuthRequest, res) => {
     const orderId = parsePositiveId(req.params.id);
     if (!orderId) {
       res.status(400).json({ error: 'Invalid order ID' });
@@ -1907,7 +1960,7 @@ export function createApiRouter() {
     res.json({ order: updated });
   });
 
-  router.post('/customer/orders/:id/review', requireAuth, async (req: AuthRequest, res) => {
+  router.post('/customer/orders/:id/review', requireAuth, requireRole('CUSTOMER'), async (req: AuthRequest, res) => {
     const orderId = parsePositiveId(req.params.id);
     if (!orderId) {
       res.status(400).json({ error: 'Invalid order ID' });

@@ -121,3 +121,36 @@ test('mergeAppVersionsWithRelease attaches live GitHub Release asset metadata an
   assert.equal(autoUpgraded.driverAndroid.version, '2.2.0');
   assert.equal(autoUpgraded.latestTag, 'v2.2.0-15');
 });
+
+test('mergeAppVersionsWithRelease safely avoids 404 when live feed lacks iOS IPA or split Driver APK yet', () => {
+  const livePartial = mergeAppVersionsWithRelease(
+    {},
+    {
+      fromLiveApi: true,
+      tagName: 'v2.1.0-9',
+      releaseUrl: 'https://github.com/m415331415331m/M/releases/tag/v2.1.0-9',
+      customerApkUrl: 'https://github.com/m415331415331m/M/releases/download/v2.1.0-9/MAWASIL-Mobile.apk',
+      customerApkTag: 'v2.1.0-9',
+      customerApkAssetName: 'MAWASIL-Mobile.apk',
+      customerApkIsFallbackUnified: true,
+      driverApkUrl: 'https://github.com/m415331415331m/M/releases/download/v2.1.0-9/MAWASIL-Mobile.apk',
+      driverApkTag: 'v2.1.0-9',
+      driverApkAssetName: 'MAWASIL-Mobile.apk',
+      driverApkIsFallbackUnified: true,
+      exeAssetUrl: 'https://github.com/m415331415331m/M/releases/download/v2.1.0-9/MAWASIL-Desktop-Setup.exe',
+      exeTag: 'v2.1.0-9',
+      exeAssetName: 'MAWASIL-Desktop-Setup.exe',
+    },
+  );
+
+  assert.equal(
+    livePartial.driverAndroid.downloadUrl,
+    'https://github.com/m415331415331m/M/releases/download/v2.1.0-9/MAWASIL-Mobile.apk',
+  );
+  assert.equal(livePartial.driverAndroid.isFallbackUnified, true);
+  assert.equal(livePartial.customerIos.available, false);
+  assert.equal(livePartial.customerIos.downloadUrl, 'https://github.com/m415331415331m/M/releases/tag/v2.1.0-9');
+  assert.equal(livePartial.driverIos.available, false);
+  assert.equal(livePartial.driverIos.downloadUrl, 'https://github.com/m415331415331m/M/releases/tag/v2.1.0-9');
+});
+

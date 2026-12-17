@@ -155,6 +155,9 @@ export async function signInWithDeviceBiometrics(): Promise<AuthUser> {
       expectedPortal: 'CUSTOMER_APP',
     },
   });
+  if (res.user?.roleCode !== 'CUSTOMER') {
+    throw new Error('هذا الحساب مخصص لتطبيق العملاء فقط.');
+  }
   await setStoredToken(res.token);
   await setCachedUser(JSON.stringify(res.user));
   return res.user;
@@ -175,8 +178,12 @@ export async function resetPasswordWithDeviceBiometrics(newPassword: string): Pr
       deviceId: cred.deviceId,
       deviceSecret: cred.deviceSecret,
       newPassword,
+      expectedPortal: 'CUSTOMER_APP',
     },
   });
+  if (res.user?.roleCode !== 'CUSTOMER') {
+    throw new Error('هذا الحساب مخصص لتطبيق العملاء فقط.');
+  }
   await setStoredToken(res.token);
   await setCachedUser(JSON.stringify(res.user));
   return res.user;

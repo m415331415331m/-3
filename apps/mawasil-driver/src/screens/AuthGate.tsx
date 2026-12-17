@@ -88,6 +88,9 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: Au
           rememberMe,
         },
       });
+      if (res.user?.roleCode !== 'DRIVER') {
+        throw new Error(t('هذا الحساب ليس حساب مندوب توصيل.', 'This account is not a Driver account.'));
+      }
       await setStoredToken(res.token);
       await setCachedUser(JSON.stringify(res.user));
       onAuthenticated(res.user);
@@ -111,20 +114,39 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: Au
     }
     setSubmitting(true);
     try {
-      const res = await apiRequest<{ token: string; user: AuthUser; driver?: DriverProfile | null }>('/api/driver/register', {
-        method: 'POST',
-        body: {
-          fullName: fullName.trim(),
-          phone: phone.trim(),
-          email: regEmail.trim().toLowerCase(),
-          password: regPassword,
-          role: 'DRIVER',
-          vehicleType,
-          plateNumber: plateNumber.trim(),
-          nationalId: nationalId.trim(),
-          zoneId: selectedZoneId ?? undefined,
-        },
-      });
+      const payload = {
+        fullName: fullName.trim(),
+        phone: phone.trim(),
+        email: regEmail.trim().toLowerCase(),
+        password: regPassword,
+        role: 'DRIVER',
+        expectedPortal: 'DRIVER_APP',
+        preferredLang: lang,
+        vehicleType,
+        plateNumber: plateNumber.trim(),
+        nationalId: nationalId.trim(),
+        zoneId: selectedZoneId ?? undefined,
+      };
+      let res: { token: string; user: AuthUser; driver?: DriverProfile | null };
+      try {
+        res = await apiRequest<{ token: string; user: AuthUser; driver?: DriverProfile | null }>('/api/driver/register', {
+          method: 'POST',
+          body: payload,
+        });
+      } catch (primaryErr) {
+        const msg = (primaryErr as Error).message || '';
+        if (msg.includes('404') || msg.includes('غير موجود') || msg.toLowerCase().includes('not found')) {
+          res = await apiRequest<{ token: string; user: AuthUser; driver?: DriverProfile | null }>('/api/auth/register', {
+            method: 'POST',
+            body: payload,
+          });
+        } else {
+          throw primaryErr;
+        }
+      }
+      if (res.user?.roleCode !== 'DRIVER') {
+        throw new Error(t('تعذر إتمام التسجيل كحساب مندوب.', 'Unable to register as a Driver role.'));
+      }
       await setStoredToken(res.token);
       await setCachedUser(JSON.stringify(res.user));
       onAuthenticated(res.user, res.driver ?? null);

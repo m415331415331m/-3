@@ -295,7 +295,7 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
   });
 
   router.post('/auth/biometric/reset-password', async (req, res) => {
-    const body = req.body as { deviceId?: string; deviceSecret?: string; newPassword?: string };
+    const body = req.body as { deviceId?: string; deviceSecret?: string; newPassword?: string; expectedPortal?: string };
     const deviceId = String(body.deviceId || '').trim();
     const deviceSecret = String(body.deviceSecret || '').trim();
     const newPassword = String(body.newPassword || '');
@@ -332,13 +332,28 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
       return;
     }
 
+    const roleCode = matched.roleCode === 'COURIER' ? 'DRIVER' : matched.roleCode;
+    if (body.expectedPortal === 'CUSTOMER_APP' && roleCode !== 'CUSTOMER') {
+      res.status(403).json({
+        error: 'This biometric credential belongs to another app',
+        errorAr: 'بصمة هذا الحساب لا تنتمي لتطبيق العميل (MAWASIL Customer).',
+      });
+      return;
+    }
+    if (body.expectedPortal === 'DRIVER_APP' && roleCode !== 'DRIVER') {
+      res.status(403).json({
+        error: 'This biometric credential belongs to another app',
+        errorAr: 'بصمة هذا الحساب لا تنتمي لتطبيق المندوب (MAWASIL Driver).',
+      });
+      return;
+    }
+
     const pwHash = await hashPassword(newPassword);
     await db.transaction(async (tx) => {
       await tx.update(users).set({ passwordHash: pwHash, updatedAt: new Date() }).where(eq(users.id, matched.user.id));
       await tx.update(sessions).set({ revokedAt: new Date() }).where(eq(sessions.userId, matched.user.id));
     });
 
-    const roleCode = matched.roleCode === 'COURIER' ? 'DRIVER' : matched.roleCode;
     const signed = signSessionToken({ userId: matched.user.id, email: matched.user.email, roleCode }, 30 * 86400);
     await db.insert(sessions).values({
       userId: matched.user.id,

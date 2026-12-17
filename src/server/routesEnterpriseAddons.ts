@@ -136,45 +136,73 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
     });
   });
 
-  router.get('/downloads/customer/android/latest', async (_req, res) => {
-    const liveRelease = await getLatestGithubReleaseMeta({ forceRefresh: true });
-    const merged = mergeAppVersionsWithRelease(undefined, liveRelease);
+  router.get('/downloads/customer/android/latest', async (req, res) => {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const [rows, liveRelease] = await Promise.all([
+      db.select().from(platformSettings).where(eq(platformSettings.key, 'app_versions')).limit(1),
+      getLatestGithubReleaseMeta({ forceRefresh }),
+    ]);
+    const merged = mergeAppVersionsWithRelease(rows[0]?.valueJson as Record<string, any> | undefined, liveRelease);
     res.redirect(302, String(merged.customerAndroid.downloadUrl));
   });
 
-  router.get('/downloads/customer/ios/latest', async (_req, res) => {
-    const liveRelease = await getLatestGithubReleaseMeta({ forceRefresh: true });
-    const merged = mergeAppVersionsWithRelease(undefined, liveRelease);
+  router.get('/downloads/customer/ios/latest', async (req, res) => {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const [rows, liveRelease] = await Promise.all([
+      db.select().from(platformSettings).where(eq(platformSettings.key, 'app_versions')).limit(1),
+      getLatestGithubReleaseMeta({ forceRefresh }),
+    ]);
+    const merged = mergeAppVersionsWithRelease(rows[0]?.valueJson as Record<string, any> | undefined, liveRelease);
     res.redirect(302, String(merged.customerIos.downloadUrl));
   });
 
-  router.get('/downloads/driver/android/latest', async (_req, res) => {
-    const liveRelease = await getLatestGithubReleaseMeta({ forceRefresh: true });
-    const merged = mergeAppVersionsWithRelease(undefined, liveRelease);
+  router.get('/downloads/driver/android/latest', async (req, res) => {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const [rows, liveRelease] = await Promise.all([
+      db.select().from(platformSettings).where(eq(platformSettings.key, 'app_versions')).limit(1),
+      getLatestGithubReleaseMeta({ forceRefresh }),
+    ]);
+    const merged = mergeAppVersionsWithRelease(rows[0]?.valueJson as Record<string, any> | undefined, liveRelease);
     res.redirect(302, String(merged.driverAndroid.downloadUrl));
   });
 
-  router.get('/downloads/driver/ios/latest', async (_req, res) => {
-    const liveRelease = await getLatestGithubReleaseMeta({ forceRefresh: true });
-    const merged = mergeAppVersionsWithRelease(undefined, liveRelease);
+  router.get('/downloads/driver/ios/latest', async (req, res) => {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const [rows, liveRelease] = await Promise.all([
+      db.select().from(platformSettings).where(eq(platformSettings.key, 'app_versions')).limit(1),
+      getLatestGithubReleaseMeta({ forceRefresh }),
+    ]);
+    const merged = mergeAppVersionsWithRelease(rows[0]?.valueJson as Record<string, any> | undefined, liveRelease);
     res.redirect(302, String(merged.driverIos.downloadUrl));
   });
 
-  router.get('/downloads/android/latest', async (_req, res) => {
-    const liveRelease = await getLatestGithubReleaseMeta({ forceRefresh: true });
-    const merged = mergeAppVersionsWithRelease(undefined, liveRelease);
+  router.get('/downloads/android/latest', async (req, res) => {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const [rows, liveRelease] = await Promise.all([
+      db.select().from(platformSettings).where(eq(platformSettings.key, 'app_versions')).limit(1),
+      getLatestGithubReleaseMeta({ forceRefresh }),
+    ]);
+    const merged = mergeAppVersionsWithRelease(rows[0]?.valueJson as Record<string, any> | undefined, liveRelease);
     res.redirect(302, String(merged.customerAndroid.downloadUrl));
   });
 
-  router.get('/downloads/ios/latest', async (_req, res) => {
-    const liveRelease = await getLatestGithubReleaseMeta({ forceRefresh: true });
-    const merged = mergeAppVersionsWithRelease(undefined, liveRelease);
+  router.get('/downloads/ios/latest', async (req, res) => {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const [rows, liveRelease] = await Promise.all([
+      db.select().from(platformSettings).where(eq(platformSettings.key, 'app_versions')).limit(1),
+      getLatestGithubReleaseMeta({ forceRefresh }),
+    ]);
+    const merged = mergeAppVersionsWithRelease(rows[0]?.valueJson as Record<string, any> | undefined, liveRelease);
     res.redirect(302, String(merged.customerIos.downloadUrl));
   });
 
-  router.get('/downloads/windows/latest', async (_req, res) => {
-    const liveRelease = await getLatestGithubReleaseMeta({ forceRefresh: true });
-    const merged = mergeAppVersionsWithRelease(undefined, liveRelease);
+  router.get('/downloads/windows/latest', async (req, res) => {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const [rows, liveRelease] = await Promise.all([
+      db.select().from(platformSettings).where(eq(platformSettings.key, 'app_versions')).limit(1),
+      getLatestGithubReleaseMeta({ forceRefresh }),
+    ]);
+    const merged = mergeAppVersionsWithRelease(rows[0]?.valueJson as Record<string, any> | undefined, liveRelease);
     res.redirect(302, String(merged.desktopWindows.downloadUrl));
   });
 
@@ -344,7 +372,7 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
   });
 
   // 2. CUSTOMER WALLET & LOYALTY LEDGER
-  router.get('/customer/wallet', requireAuth, async (req: AuthRequest, res) => {
+  router.get('/customer/wallet', requireAuth, requireRole('CUSTOMER'), async (req: AuthRequest, res) => {
     const wallet = await ensureWalletForUser(req.authUser!.id);
     const txList = await db
       .select()
