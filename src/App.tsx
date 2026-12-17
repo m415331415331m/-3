@@ -10,6 +10,10 @@ const CORPORATE_ROUTES = [
   '/how-it-works',
   '/partner',
   '/drive',
+  '/driver',
+  '/driver/register',
+  '/register-driver',
+  '/drivers',
   '/careers',
   '/help-center',
 ];

@@ -368,12 +368,15 @@ export function createApiRouter() {
     });
   });
 
-  router.post('/auth/register', async (req, res) => {
+  async function handleRegister(req: express.Request, res: express.Response, forcedRole?: 'CUSTOMER' | 'MERCHANT' | 'DRIVER') {
     const body = req.body as {
       email?: string;
       password?: string;
       fullName?: string;
+      full_name?: string;
+      name?: string;
       phone?: string;
+      mobile?: string;
       role?: string;
       preferredLang?: string;
       storeNameAr?: string;
@@ -385,16 +388,21 @@ export function createApiRouter() {
       lat?: number;
       lng?: number;
       vehicleType?: string;
+      vehicle_type?: string;
       plateNumber?: string;
+      plate_number?: string;
       nationalId?: string;
-      zoneId?: number;
+      national_id?: string;
+      zoneId?: number | string;
+      zone_id?: number | string;
     };
 
     const email = String(body.email || '').trim().toLowerCase();
     const password = String(body.password || '');
-    const fullName = String(body.fullName || '').trim();
-    const phone = String(body.phone || '').trim();
-    const requestedRole = String(body.role || 'CUSTOMER').toUpperCase();
+    const fullName = String(body.fullName || body.full_name || body.name || '').trim();
+    const phone = String(body.phone || body.mobile || '').trim();
+    const rawRole = forcedRole || String(body.role || 'CUSTOMER').toUpperCase();
+    const requestedRole = rawRole === 'COURIER' ? 'DRIVER' : rawRole;
     const preferredLang = body.preferredLang === 'en' ? 'en' : 'ar';
 
     if (!email || !email.includes('@') || password.length < 6 || !fullName) {
@@ -432,6 +440,8 @@ export function createApiRouter() {
 
     const pwHash = await hashPassword(password);
     const defaults = await getPlatformDeliveryDefaults();
+    const parsedZoneId = Number(body.zoneId ?? body.zone_id);
+    const resolvedZoneId = Number.isInteger(parsedZoneId) && parsedZoneId > 0 ? parsedZoneId : null;
 
     const createdResult = await db.transaction(async (tx) => {
       const [newUser] = await tx
@@ -484,7 +494,7 @@ export function createApiRouter() {
           .insert(stores)
           .values({
             merchantId: merchant.id,
-            zoneId: body.zoneId ?? defaultZone?.id ?? null,
+            zoneId: resolvedZoneId ?? defaultZone?.id ?? null,
             nameAr: sNameAr,
             nameEn: sNameEn,
             slug,
@@ -508,10 +518,10 @@ export function createApiRouter() {
           .insert(drivers)
           .values({
             userId: newUser.id,
-            zoneId: body.zoneId ?? defaultZone?.id ?? null,
-            vehicleType: String(body.vehicleType || 'MOTORCYCLE').toUpperCase(),
-            plateNumber: String(body.plateNumber || '').trim(),
-            nationalId: String(body.nationalId || '').trim(),
+            zoneId: resolvedZoneId ?? defaultZone?.id ?? null,
+            vehicleType: String(body.vehicleType || body.vehicle_type || 'MOTORCYCLE').toUpperCase(),
+            plateNumber: String(body.plateNumber || body.plate_number || '').trim(),
+            nationalId: String(body.nationalId || body.national_id || '').trim(),
             verificationStatus: 'PENDING',
             isOnline: false,
           })
@@ -555,7 +565,13 @@ export function createApiRouter() {
       store: createdResult.store,
       driver: createdResult.driver,
     });
-  });
+  }
+
+  router.post('/auth/register', (req, res) => handleRegister(req, res));
+  router.post('/auth/register-driver', (req, res) => handleRegister(req, res, 'DRIVER'));
+  router.post('/driver/register', (req, res) => handleRegister(req, res, 'DRIVER'));
+  router.post('/drivers/register', (req, res) => handleRegister(req, res, 'DRIVER'));
+  router.post('/driver/apply', (req, res) => handleRegister(req, res, 'DRIVER'));
 
   router.post('/auth/login', async (req, res) => {
     const body = req.body as { email?: string; identifier?: string; phone?: string; password?: string; expectedPortal?: string };
@@ -2810,11 +2826,31 @@ export function createApiRouter() {
   // 7. DRIVER APP ROUTES (MAWASIL DRIVER)
   // ---------------------------------------------------------------------------
   async function getOrRequireDriver(req: AuthRequest, res: express.Response) {
-    const [drv] = await db
+    let [drv] = await db
       .select()
       .from(drivers)
       .where(eq(drivers.userId, req.authUser!.id))
       .limit(1);
+    if (!drv && req.authUser!.roleCode === 'DRIVER') {
+      const [defaultZone] = await db.select().from(deliveryZones).limit(1);
+      const defaults = await getPlatformDeliveryDefaults();
+      [drv] = await db
+        .insert(drivers)
+        .values({
+          userId: req.authUser!.id,
+          zoneId: defaultZone?.id ?? null,
+          vehicleType: 'MOTORCYCLE',
+          plateNumber: '',
+          nationalId: '',
+          verificationStatus: 'PENDING',
+          isOnline: false,
+        })
+        .returning();
+      await db
+        .insert(wallets)
+        .values({ userId: req.authUser!.id, currencyCode: defaults.currencyCode, balance: '0.00' })
+        .onConflictDoNothing({ target: wallets.userId });
+    }
     if (!drv) {
       res.status(404).json({ error: 'Driver profile not found', errorAr: 'ملف المندوب غير موجود' });
       return null;

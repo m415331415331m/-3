@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, I18nManager, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { ActivityIndicator, I18nManager, Pressable, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { apiRequest, getCachedUser, getStoredToken, setCachedUser, setStoredToken } from './src/api/client';
 import { AuthGate } from './src/screens/AuthGate';
 import { DriverPendingScreen } from './src/screens/DriverPendingScreen';
@@ -61,8 +61,12 @@ export default function App() {
     };
   }, [loadDriverProfile]);
 
-  const handleAuthenticated = async (u: AuthUser) => {
+  const handleAuthenticated = async (u: AuthUser, initialDriver?: DriverProfile | null) => {
     setUser(u);
+    if (initialDriver) {
+      setDriver(initialDriver);
+      return;
+    }
     await loadDriverProfile();
   };
 
@@ -82,10 +86,10 @@ export default function App() {
   return (
     <SafeAreaProvider>
       {booting ? (
-        <View style={styles.bootWrap}>
+        <SafeAreaView style={styles.bootWrap} edges={['top', 'bottom', 'left', 'right']}>
           <ActivityIndicator size="large" color={COLORS.gold} />
           <Text style={styles.bootText}>MAWASIL DRIVER · جاري التحميل...</Text>
-        </View>
+        </SafeAreaView>
       ) : !user ? (
         <AuthGate
           lang={lang}
@@ -94,10 +98,16 @@ export default function App() {
           zones={zones}
         />
       ) : !driver ? (
-        <View style={styles.bootWrap}>
+        <SafeAreaView style={styles.bootWrap} edges={['top', 'bottom', 'left', 'right']}>
           <ActivityIndicator size="large" color={COLORS.gold} />
           <Text style={styles.bootText}>جاري تحميل ملف المندوب...</Text>
-        </View>
+          <Pressable onPress={() => loadDriverProfile()} style={styles.retryBtn}>
+            <Text style={styles.retryBtnText}>إعادة المحاولة / Retry</Text>
+          </Pressable>
+          <Pressable onPress={handleLogout} style={styles.logoutLink}>
+            <Text style={styles.logoutLinkText}>تسجيل الخروج / Sign Out</Text>
+          </Pressable>
+        </SafeAreaView>
       ) : driver.verificationStatus !== 'APPROVED' ? (
         <DriverPendingScreen
           user={user}
@@ -122,6 +132,10 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
-  bootWrap: { flex: 1, backgroundColor: COLORS.obsidian, alignItems: 'center', justifyContent: 'center', gap: 12 },
+  bootWrap: { flex: 1, backgroundColor: COLORS.obsidian, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
   bootText: { color: COLORS.goldBright, fontSize: 13, fontWeight: '700' },
+  retryBtn: { marginTop: 8, paddingHorizontal: 18, paddingVertical: 10, borderRadius: 10, backgroundColor: COLORS.gold },
+  retryBtnText: { color: COLORS.obsidian, fontSize: 13, fontWeight: '800' },
+  logoutLink: { paddingHorizontal: 16, paddingVertical: 8 },
+  logoutLinkText: { color: COLORS.danger, fontSize: 12, fontWeight: '700' },
 });

@@ -24,10 +24,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24
         uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Install root dependencies
         run: npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps
@@ -84,10 +84,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24
         uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Setup Java 17
         uses: actions/setup-java@v5
@@ -122,9 +122,14 @@ jobs:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
           EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio' }}
+          GRADLE_OPTS: '-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8'
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
+          ./gradlew assembleRelease \
+            --no-daemon \
+            --max-workers=2 \
+            -PreactNativeArchitectures=armeabi-v7a,arm64-v8a \
+            -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m"
 
       - name: Sign & Verify MAWASIL-Customer.apk
         env:
@@ -133,14 +138,15 @@ jobs:
           KEY_ALIAS: ${{ secrets.MAWASIL_KEY_ALIAS || secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.MAWASIL_KEY_PASSWORD || secrets.ANDROID_KEY_PASS }}
         run: |
+          set -euo pipefail
           APK_PATH=$(find apps/mawasil-customer/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
           test -s "$APK_PATH"
           cp "$APK_PATH" raw-customer.apk
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           BUILD_TOOLS=$(ls -d "$SDK_ROOT"/build-tools/* | sort -V | tail -n 1)
-          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KEY_ALIAS" ]; then
+          "$BUILD_TOOLS/zipalign" -f -p 4 raw-customer.apk aligned-customer.apk
+          if [ -n "${KS_B64:-}" ] && [ -n "${KS_PASS:-}" ] && [ -n "${KEY_ALIAS:-}" ]; then
             echo "$KS_B64" | base64 --decode > release.keystore
-            "$BUILD_TOOLS/zipalign" -f -p 4 raw-customer.apk aligned-customer.apk
             "$BUILD_TOOLS/apksigner" sign \
               --ks release.keystore \
               --ks-pass "pass:$KS_PASS" \
@@ -149,8 +155,32 @@ jobs:
               --out MAWASIL-Customer.apk \
               aligned-customer.apk
             rm -f release.keystore
+          elif [ -f apps/mawasil-customer/android/app/debug.keystore ]; then
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks apps/mawasil-customer/android/app/debug.keystore \
+              --ks-pass pass:android \
+              --ks-key-alias androiddebugkey \
+              --key-pass pass:android \
+              --out MAWASIL-Customer.apk \
+              aligned-customer.apk
           else
-            cp raw-customer.apk MAWASIL-Customer.apk
+            keytool -genkeypair -v \
+              -keystore ci-debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=MAWASIL GOLD,O=MAWASIL,C=YE"
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks ci-debug.keystore \
+              --ks-pass pass:android \
+              --ks-key-alias androiddebugkey \
+              --key-pass pass:android \
+              --out MAWASIL-Customer.apk \
+              aligned-customer.apk
+            rm -f ci-debug.keystore
           fi
           "$BUILD_TOOLS/apksigner" verify --verbose MAWASIL-Customer.apk
           ls -lh MAWASIL-Customer.apk
@@ -164,15 +194,16 @@ jobs:
   build-customer-ios:
     name: Build MAWASIL-Customer-iOS.ipa (Apple iOS)
     needs: verify-core-and-web
+    continue-on-error: true
     runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24
         uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Install Customer iOS dependencies
         working-directory: apps/mawasil-customer
@@ -258,10 +289,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24
         uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Setup Java 17
         uses: actions/setup-java@v5
@@ -296,9 +327,14 @@ jobs:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
           EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio' }}
+          GRADLE_OPTS: '-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8'
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
+          ./gradlew assembleRelease \
+            --no-daemon \
+            --max-workers=2 \
+            -PreactNativeArchitectures=armeabi-v7a,arm64-v8a \
+            -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m"
 
       - name: Sign & Verify MAWASIL-Driver.apk
         env:
@@ -307,14 +343,15 @@ jobs:
           KEY_ALIAS: ${{ secrets.MAWASIL_KEY_ALIAS || secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.MAWASIL_KEY_PASSWORD || secrets.ANDROID_KEY_PASS }}
         run: |
+          set -euo pipefail
           APK_PATH=$(find apps/mawasil-driver/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
           test -s "$APK_PATH"
           cp "$APK_PATH" raw-driver.apk
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           BUILD_TOOLS=$(ls -d "$SDK_ROOT"/build-tools/* | sort -V | tail -n 1)
-          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KEY_ALIAS" ]; then
+          "$BUILD_TOOLS/zipalign" -f -p 4 raw-driver.apk aligned-driver.apk
+          if [ -n "${KS_B64:-}" ] && [ -n "${KS_PASS:-}" ] && [ -n "${KEY_ALIAS:-}" ]; then
             echo "$KS_B64" | base64 --decode > release.keystore
-            "$BUILD_TOOLS/zipalign" -f -p 4 raw-driver.apk aligned-driver.apk
             "$BUILD_TOOLS/apksigner" sign \
               --ks release.keystore \
               --ks-pass "pass:$KS_PASS" \
@@ -323,8 +360,32 @@ jobs:
               --out MAWASIL-Driver.apk \
               aligned-driver.apk
             rm -f release.keystore
+          elif [ -f apps/mawasil-driver/android/app/debug.keystore ]; then
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks apps/mawasil-driver/android/app/debug.keystore \
+              --ks-pass pass:android \
+              --ks-key-alias androiddebugkey \
+              --key-pass pass:android \
+              --out MAWASIL-Driver.apk \
+              aligned-driver.apk
           else
-            cp raw-driver.apk MAWASIL-Driver.apk
+            keytool -genkeypair -v \
+              -keystore ci-debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=MAWASIL GOLD,O=MAWASIL,C=YE"
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks ci-debug.keystore \
+              --ks-pass pass:android \
+              --ks-key-alias androiddebugkey \
+              --key-pass pass:android \
+              --out MAWASIL-Driver.apk \
+              aligned-driver.apk
+            rm -f ci-debug.keystore
           fi
           "$BUILD_TOOLS/apksigner" verify --verbose MAWASIL-Driver.apk
           ls -lh MAWASIL-Driver.apk
@@ -338,15 +399,16 @@ jobs:
   build-driver-ios:
     name: Build MAWASIL-Driver-iOS.ipa (Apple iOS)
     needs: verify-core-and-web
+    continue-on-error: true
     runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24
         uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Install Driver iOS dependencies
         working-directory: apps/mawasil-driver
@@ -432,10 +494,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24
         uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Install Desktop App dependencies
         working-directory: apps/mawasil-desktop
@@ -471,7 +533,7 @@ jobs:
 
   publish-release:
     name: Publish MAWASIL GOLD — Stable Release
-    if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && needs.verify-core-and-web.result == 'success' && needs.build-customer-android.result == 'success' && needs.build-driver-android.result == 'success' && needs.build-windows-desktop.result == 'success' }}
     needs: [verify-core-and-web, build-customer-android, build-customer-ios, build-driver-android, build-driver-ios, build-windows-desktop]
     runs-on: ubuntu-latest
     steps:
@@ -487,14 +549,18 @@ jobs:
         run: |
           mkdir -p final-release
           cp release-assets/MAWASIL-Customer-APK/MAWASIL-Customer.apk final-release/
-          cp release-assets/MAWASIL-Customer-iOS-IPA/MAWASIL-Customer-iOS.ipa final-release/
           cp release-assets/MAWASIL-Driver-APK/MAWASIL-Driver.apk final-release/
-          cp release-assets/MAWASIL-Driver-iOS-IPA/MAWASIL-Driver-iOS.ipa final-release/
           cp release-assets/MAWASIL-Desktop-Setup/MAWASIL-Desktop-Setup.exe final-release/
           cp release-assets/MAWASIL-Web-Production/MAWASIL-Web-Production.tar.gz final-release/
           cp release-assets/MAWASIL-Web-Production/TEST_REPORT.md final-release/
+          if [ -f release-assets/MAWASIL-Customer-iOS-IPA/MAWASIL-Customer-iOS.ipa ]; then
+            cp release-assets/MAWASIL-Customer-iOS-IPA/MAWASIL-Customer-iOS.ipa final-release/
+          fi
+          if [ -f release-assets/MAWASIL-Driver-iOS-IPA/MAWASIL-Driver-iOS.ipa ]; then
+            cp release-assets/MAWASIL-Driver-iOS-IPA/MAWASIL-Driver-iOS.ipa final-release/
+          fi
           cp INSTALL.md CHANGELOG.md final-release/
-          (cd final-release && sha256sum MAWASIL-Customer.apk MAWASIL-Customer-iOS.ipa MAWASIL-Driver.apk MAWASIL-Driver-iOS.ipa MAWASIL-Desktop-Setup.exe MAWASIL-Web-Production.tar.gz TEST_REPORT.md INSTALL.md CHANGELOG.md > SHA256SUMS.txt)
+          (cd final-release && sha256sum * > SHA256SUMS.txt)
           ls -lh final-release/
 
       - name: Create MAWASIL GOLD — Stable Release
@@ -508,13 +574,4 @@ jobs:
           prerelease: false
           body_path: CHANGELOG.md
           files: |
-            final-release/MAWASIL-Customer.apk
-            final-release/MAWASIL-Customer-iOS.ipa
-            final-release/MAWASIL-Driver.apk
-            final-release/MAWASIL-Driver-iOS.ipa
-            final-release/MAWASIL-Desktop-Setup.exe
-            final-release/MAWASIL-Web-Production.tar.gz
-            final-release/TEST_REPORT.md
-            final-release/INSTALL.md
-            final-release/CHANGELOG.md
-            final-release/SHA256SUMS.txt
+            final-release/*

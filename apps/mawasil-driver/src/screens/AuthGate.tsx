@@ -12,7 +12,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { apiRequest, setCachedUser, setStoredToken } from '../api/client';
 import {
   checkBiometricAvailability,
@@ -21,20 +21,21 @@ import {
   type BiometricAvailability,
 } from '../services/biometrics';
 import { COLORS, UI_IMAGES } from '../theme';
-import type { AuthUser, DeliveryZone } from '../types';
+import type { AuthUser, DeliveryZone, DriverProfile } from '../types';
 
 type AuthMode = 'login' | 'register' | 'forgot';
 
 interface AuthGateProps {
   lang: 'ar' | 'en';
   onToggleLang: () => void;
-  onAuthenticated: (user: AuthUser) => void;
+  onAuthenticated: (user: AuthUser, initialDriver?: DriverProfile | null) => void;
   zones?: DeliveryZone[];
 }
 
 export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: AuthGateProps) {
   const isAr = lang === 'ar';
   const t = (ar: string, en: string) => (isAr ? ar : en);
+  const insets = useSafeAreaInsets();
 
   const [mode, setMode] = useState<AuthMode>('login');
   const [submitting, setSubmitting] = useState(false);
@@ -110,7 +111,7 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: Au
     }
     setSubmitting(true);
     try {
-      const res = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/register', {
+      const res = await apiRequest<{ token: string; user: AuthUser; driver?: DriverProfile | null }>('/api/driver/register', {
         method: 'POST',
         body: {
           fullName: fullName.trim(),
@@ -126,7 +127,7 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: Au
       });
       await setStoredToken(res.token);
       await setCachedUser(JSON.stringify(res.user));
-      onAuthenticated(res.user);
+      onAuthenticated(res.user, res.driver ?? null);
     } catch (err) {
       setErrorMsg((err as Error).message);
     } finally {
@@ -190,7 +191,7 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: Au
   };
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'bottom', 'left', 'right']}>
       <StatusBar barStyle="light-content" backgroundColor={COLORS.obsidian} />
       <View style={styles.topHeader}>
         <Pressable onPress={onToggleLang} style={styles.langBtn}>
@@ -202,8 +203,17 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: Au
         </View>
       </View>
 
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
+      >
+        <ScrollView
+          style={styles.scroll}
+          contentContainerStyle={[styles.scrollContent, { paddingBottom: Math.max(insets.bottom, 24) + 64 }]}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
           <View style={styles.heroCard}>
             <Image source={UI_IMAGES.cockpit} style={styles.heroImg} />
             <View style={styles.heroOverlay}>
@@ -484,7 +494,7 @@ const styles = StyleSheet.create({
   brandTitle: { color: COLORS.goldBright, fontWeight: '800', fontSize: 16, letterSpacing: 0.4 },
   brandSubtitle: { color: COLORS.muted, fontSize: 11, marginTop: 2 },
   scroll: { flex: 1, backgroundColor: COLORS.charcoal },
-  scrollContent: { padding: 16, paddingBottom: 36, gap: 16 },
+  scrollContent: { flexGrow: 1, padding: 16, paddingBottom: 88, gap: 16 },
   heroCard: { borderRadius: 18, overflow: 'hidden', height: 165, backgroundColor: COLORS.obsidian, borderWidth: 1, borderColor: COLORS.borderDark },
   heroImg: { width: '100%', height: '100%', opacity: 0.45 },
   heroOverlay: { position: 'absolute', inset: 0, padding: 18, justifyContent: 'flex-end', backgroundColor: 'rgba(13,14,17,0.48)' },

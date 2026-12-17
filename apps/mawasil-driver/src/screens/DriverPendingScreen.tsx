@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { apiRequest } from '../api/client';
 import { COLORS } from '../theme';
@@ -25,6 +25,7 @@ export function DriverPendingScreen({
 }: DriverPendingScreenProps) {
   const isAr = lang === 'ar';
   const t = (ar: string, en: string) => (isAr ? ar : en);
+  const insets = useSafeAreaInsets();
 
   const [docs, setDocs] = useState<DriverDocumentItem[]>([]);
   const [loadingDocs, setLoadingDocs] = useState(true);
@@ -98,7 +99,10 @@ export function DriverPendingScreen({
         </View>
       </View>
 
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollPad}>
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={[styles.scrollPad, { paddingBottom: Math.max(insets.bottom, 24) + 56 }]}
+      >
         <View style={styles.statusCard}>
           <Text style={styles.statusTag}>
             {driver.verificationStatus === 'REJECTED'
@@ -184,7 +188,7 @@ const styles = StyleSheet.create({
   brand: { color: COLORS.goldBright, fontSize: 15, fontWeight: '800' },
   sub: { color: COLORS.muted, fontSize: 11 },
   scroll: { flex: 1, backgroundColor: COLORS.charcoal },
-  scrollPad: { padding: 16, gap: 14 },
+  scrollPad: { flexGrow: 1, padding: 16, paddingBottom: 72, gap: 14 },
   statusCard: { backgroundColor: COLORS.panel, borderRadius: 18, padding: 16, borderWidth: 1, borderColor: COLORS.gold, gap: 8 },
   statusTag: { color: COLORS.warning, fontSize: 12, fontWeight: '800' },
   title: { color: COLORS.ink, fontSize: 18, fontWeight: '800' },

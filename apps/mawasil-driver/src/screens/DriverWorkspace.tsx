@@ -818,7 +818,7 @@ const styles = StyleSheet.create({
   body: { flex: 1, backgroundColor: COLORS.charcoal },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10 },
   scroll: { flex: 1 },
-  scrollPad: { padding: 14, paddingBottom: 28, gap: 12 },
+  scrollPad: { flexGrow: 1, padding: 14, paddingBottom: 48, gap: 12 },
   gpsCard: { backgroundColor: COLORS.panel, borderRadius: 16, padding: 14, borderWidth: 1, borderColor: COLORS.borderDark, gap: 8 },
   rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   rowGap: { flexDirection: 'row', alignItems: 'center', gap: 8 },

@@ -12,7 +12,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { apiRequest, setCachedUser, setStoredToken } from '../api/client';
 import {
   checkBiometricAvailability,
@@ -36,6 +36,7 @@ interface AuthGateProps {
 export function AuthGate({ lang, onToggleLang, onAuthenticated, onGuestBrowse }: AuthGateProps) {
   const isAr = lang === 'ar';
   const t = (ar: string, en: string) => (isAr ? ar : en);
+  const insets = useSafeAreaInsets();
 
   const [mode, setMode] = useState<AuthMode>('login');
   const [submitting, setSubmitting] = useState(false);
@@ -178,7 +179,7 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, onGuestBrowse }:
   };
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'bottom', 'left', 'right']}>
       <StatusBar barStyle="light-content" backgroundColor={COLORS.obsidian} />
       <View style={styles.topHeader}>
         <Pressable onPress={onToggleLang} style={styles.langBtn}>
@@ -190,8 +191,17 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, onGuestBrowse }:
         </View>
       </View>
 
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
+      >
+        <ScrollView
+          style={styles.scroll}
+          contentContainerStyle={[styles.scrollContent, { paddingBottom: Math.max(insets.bottom, 24) + 64 }]}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
           <View style={styles.heroCard}>
             <Image source={UI_IMAGES.hero} style={styles.heroImg} />
             <View style={styles.heroOverlay}>
@@ -421,7 +431,7 @@ const styles = StyleSheet.create({
   brandTitle: { color: COLORS.goldBright, fontWeight: '800', fontSize: 16, letterSpacing: 0.4 },
   brandSubtitle: { color: '#A8A29E', fontSize: 11, marginTop: 2 },
   scroll: { flex: 1, backgroundColor: COLORS.surfaceLight },
-  scrollContent: { padding: 16, paddingBottom: 36, gap: 16 },
+  scrollContent: { flexGrow: 1, padding: 16, paddingBottom: 88, gap: 16 },
   heroCard: { borderRadius: 18, overflow: 'hidden', height: 170, backgroundColor: COLORS.obsidian },
   heroImg: { width: '100%', height: '100%', opacity: 0.45 },
   heroOverlay: {

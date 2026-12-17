@@ -37,7 +37,16 @@ function parseCorpRoute(pathname: string): CorpRoute {
   if (pathname === '/services' || pathname.startsWith('/company/services')) return 'services';
   if (pathname === '/how-it-works' || pathname.startsWith('/company/how-it-works')) return 'how-it-works';
   if (pathname === '/partner' || pathname.startsWith('/company/partner')) return 'partner';
-  if (pathname === '/drive' || pathname.startsWith('/company/drive')) return 'drive';
+  if (
+    pathname === '/drive' ||
+    pathname === '/driver' ||
+    pathname.startsWith('/driver/') ||
+    pathname === '/register-driver' ||
+    pathname === '/drivers' ||
+    pathname.startsWith('/company/drive')
+  ) {
+    return 'drive';
+  }
   if (pathname === '/careers' || pathname.startsWith('/company/careers')) return 'careers';
   if (pathname === '/help-center' || pathname.startsWith('/company/help-center')) return 'help-center';
   return 'company';
