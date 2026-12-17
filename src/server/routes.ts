@@ -1,0 +1,3987 @@
+import crypto from 'node:crypto';
+import express from 'express';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { db } from '../db/index.ts';
+import {
+  addresses,
+  auditLogs,
+  categories,
+  commissions,
+  coupons,
+  customers,
+  deliveryZones,
+  driverAssignments,
+  driverLocations,
+  drivers,
+  favorites,
+  loginAttempts,
+  merchants,
+  notifications,
+  orderItems,
+  orders,
+  payments,
+  platformSettings,
+  products,
+  promotions,
+  refunds,
+  reviews,
+  roles,
+  sessions,
+  settlements,
+  staffActivityLogs,
+  statusHistory,
+  stores,
+  storeStaff,
+  supportTickets,
+  systemErrors,
+  users,
+  wallets,
+  walletTransactions,
+} from '../db/schema.ts';
+import {
+  optionalAuth,
+  requireAuth,
+  requireRole,
+  type AuthRequest,
+  type AuthenticatedUser,
+} from '../middleware/auth.ts';
+import { adminAuth } from '../lib/firebase-admin.ts';
+import {
+  clearSessionCookie,
+  hashPassword,
+  setSessionCookie,
+  signSessionToken,
+  verifyPassword,
+} from './authTokens.ts';
+import { ensureSeeded } from './seed.ts';
+import { wsHub } from './wsHub.ts';
+import { calculateDistanceKm } from '../core/geo.ts';
+import { validateOrderTransition, type OrderStatus } from '../core/orderEngine.ts';
+import {
+  calculateOrderPricing,
+  validateRefundAmount,
+} from '../core/pricingEngine.ts';
+import {
+  dispatchOrderToNextDriver,
+  getDriverLatestOffers,
+} from './dispatchService.ts';
+import { registerSysAdminRoutes } from './routesSysAdmin.ts';
+import { registerUploadsAndExtraAuthRoutes } from './routesUploadsAndAuthExtra.ts';
+import { ensureWalletForUser, registerEnterpriseAddonRoutes } from './routesEnterpriseAddons.ts';
+
+function parsePositiveId(raw: string | undefined): number | null {
+  const num = Number(raw);
+  return Number.isInteger(num) && num > 0 ? num : null;
+}
+
+function slugify(input: string): string {
+  const base = input
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0600-\u06FF]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return `${base || 'store'}-${Date.now().toString(36).slice(-4)}`;
+}
+
+async function ensureCustomerRow(user: AuthenticatedUser) {
+  const existing = await db
+    .select()
+    .from(customers)
+    .where(eq(customers.userId, user.id))
+    .limit(1);
+  if (existing[0]) return existing[0];
+  const [created] = await db
+    .insert(customers)
+    .values({ userId: user.id, loyaltyPoints: 0 })
+    .returning();
+  return created;
+}
+
+async function resolveMerchantScope(user: AuthenticatedUser, requestedStoreId?: number | null) {
+  const ownedMerchants = await db
+    .select()
+    .from(merchants)
+    .where(eq(merchants.ownerUserId, user.id));
+
+  const ownedStores =
+    ownedMerchants.length > 0
+      ? await db
+          .select()
+          .from(stores)
+          .where(inArray(stores.merchantId, ownedMerchants.map((m) => m.id)))
+      : [];
+
+  const staffLinks = await db
+    .select()
+    .from(storeStaff)
+    .where(and(eq(storeStaff.userId, user.id), eq(storeStaff.isActive, true)));
+
+  const staffStores =
+    staffLinks.length > 0
+      ? await db
+          .select()
+          .from(stores)
+          .where(inArray(stores.id, staffLinks.map((s) => s.storeId)))
+      : [];
+
+  const allAllowedStores = [...ownedStores];
+  for (const ss of staffStores) {
+    if (!allAllowedStores.some((s) => s.id === ss.id)) {
+      allAllowedStores.push(ss);
+    }
+  }
+
+  if (requestedStoreId) {
+    if (user.roleCode === 'ADMIN' || user.roleCode === 'SUPER_ADMIN') {
+      const [adminStore] = await db.select().from(stores).where(eq(stores.id, requestedStoreId)).limit(1);
+      if (!adminStore) return { forbidden: false, store: null, merchant: null, stores: allAllowedStores };
+      const [m] = await db.select().from(merchants).where(eq(merchants.id, adminStore.merchantId)).limit(1);
+      return { forbidden: false, store: adminStore, merchant: m ?? null, stores: [adminStore] };
+    }
+    const matched = allAllowedStores.find((s) => s.id === requestedStoreId);
+    if (!matched) {
+      return { forbidden: true, store: null, merchant: null, stores: allAllowedStores };
+    }
+    const [m] = await db.select().from(merchants).where(eq(merchants.id, matched.merchantId)).limit(1);
+    return { forbidden: false, store: matched, merchant: m ?? null, stores: allAllowedStores };
+  }
+
+  const defaultStore = allAllowedStores[0] ?? null;
+  const defaultMerchant =
+    ownedMerchants[0] ??
+    (defaultStore
+      ? (await db.select().from(merchants).where(eq(merchants.id, defaultStore.merchantId)).limit(1))[0] ?? null
+      : null);
+
+  return {
+    forbidden: false,
+    store: defaultStore,
+    merchant: defaultMerchant,
+    stores: allAllowedStores,
+  };
+}
+
+async function getPlatformDeliveryDefaults() {
+  const [row] = await db
+    .select()
+    .from(platformSettings)
+    .where(eq(platformSettings.key, 'delivery_defaults'))
+    .limit(1);
+  const v = (row?.valueJson ?? {}) as Record<string, unknown>;
+  return {
+    countryNameAr: String(v.countryNameAr || 'اليمن'),
+    defaultCity: String(v.defaultCity || 'صنعاء'),
+    defaultLat: Number(v.defaultLat ?? 15.3694),
+    defaultLng: Number(v.defaultLng ?? 44.191),
+    currencyCode: String(v.currencyCode || 'YER').toUpperCase(),
+    currencySymbolAr: String(v.currencySymbolAr || 'ر.ي'),
+    baseDeliveryFee: Number(v.baseDeliveryFee ?? 1000),
+    extraPerKmFee: Number(v.extraPerKmFee ?? 300),
+    minDriverEarning: Number(v.minDriverEarning ?? 500),
+    defaultCommissionBps: Number(v.defaultCommissionBps ?? 1500),
+    deliveryOtpRequired: Boolean(v.deliveryOtpRequired),
+  };
+}
+
+async function persistSessionRecord(
+  userId: number,
+  jti: string,
+  expiresAt: Date,
+  portal: string,
+  req: express.Request,
+) {
+  await db.insert(sessions).values({
+    userId,
+    tokenJti: jti,
+    portal: portal || 'WEB',
+    ipAddress: req.ip ?? '',
+    userAgent: String(req.headers['user-agent'] || '').slice(0, 220),
+    expiresAt,
+  });
+}
+
+async function logAudit(
+  actorUserId: number | null,
+  action: string,
+  entityType: string,
+  entityId: string | number,
+  metadataJson: Record<string, unknown>,
+  ipAddress: string,
+) {
+  await db.insert(auditLogs).values({
+    actorUserId,
+    action,
+    entityType,
+    entityId: String(entityId),
+    metadataJson,
+    ipAddress,
+  });
+}
+
+export function createApiRouter() {
+  const router = express.Router();
+
+  router.use(async (_req, _res, next) => {
+    try {
+      await ensureSeeded();
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Maintenance mode guard on customer checkout when enabled by System Admin
+  router.use('/customer/orders', async (req, res, next) => {
+    if (req.method === 'GET') {
+      next();
+      return;
+    }
+    const [row] = await db.select().from(platformSettings).where(eq(platformSettings.key, 'maintenance_mode')).limit(1);
+    const val = (row?.valueJson ?? {}) as { enabled?: boolean; messageAr?: string; messageEn?: string };
+    if (val.enabled) {
+      res.status(503).json({
+        maintenance: true,
+        error: val.messageEn || 'Platform is currently under maintenance',
+        errorAr: val.messageAr || 'المنصة في وضع الصيانة حالياً',
+      });
+      return;
+    }
+    next();
+  });
+
+  // ---------------------------------------------------------------------------
+  // 1. HEALTH & SYSTEM
+  // ---------------------------------------------------------------------------
+  router.get('/health', async (_req, res) => {
+    try {
+      await db.execute(sql`SELECT 1`);
+      res.json({ status: 'ok', service: 'mawasil-central-api', database: 'connected' });
+    } catch (err) {
+      res.status(500).json({ status: 'error', error: (err as Error).message });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 2. CENTRAL AUTHENTICATION (Email/Password + Admin Claim + Firebase OAuth)
+  // ---------------------------------------------------------------------------
+  router.get('/auth/admin/bootstrap-status', async (_req, res) => {
+    const superAdmins = await db
+      .select({ id: users.id, email: users.email, passwordHash: users.passwordHash })
+      .from(users)
+      .innerJoin(roles, eq(users.roleId, roles.id))
+      .where(eq(roles.code, 'SUPER_ADMIN'));
+
+    const hasClaimedAdmin = superAdmins.some((a) => Boolean(a.passwordHash));
+    const hasEnvPasscode = Boolean(process.env['ADMIN_BOOT_PASSCODE']?.trim());
+    res.json({
+      needsClaim: !hasClaimedAdmin && !hasEnvPasscode,
+      hasEnvPasscode,
+      defaultAdminEmail: superAdmins[0]?.email ?? 'saeed.mamri2017@gmail.com',
+    });
+  });
+
+  router.post('/auth/admin/claim', async (req, res) => {
+    const body = req.body as { email?: string; password?: string; fullName?: string };
+    const email = String(body.email || '').trim().toLowerCase();
+    const password = String(body.password || '');
+    const fullName = String(body.fullName || 'المدير العام').trim();
+
+    if (!email || password.length < 8) {
+      res.status(400).json({
+        error: 'Valid email and password (min 8 chars) are required',
+        errorAr: 'يرجى إدخال بريد إلكتروني صحيح وكلمة مرور من 8 أحرف على الأقل',
+      });
+      return;
+    }
+
+    const [superAdminRole] = await db
+      .select()
+      .from(roles)
+      .where(eq(roles.code, 'SUPER_ADMIN'))
+      .limit(1);
+    if (!superAdminRole) {
+      res.status(500).json({ error: 'SUPER_ADMIN role not initialized' });
+      return;
+    }
+
+    const existingAdmins = await db
+      .select({ id: users.id, passwordHash: users.passwordHash })
+      .from(users)
+      .where(eq(users.roleId, superAdminRole.id));
+
+    if (existingAdmins.some((a) => Boolean(a.passwordHash)) || process.env['ADMIN_BOOT_PASSCODE']?.trim()) {
+      res.status(409).json({
+        error: 'Admin bootstrap already claimed',
+        errorAr: 'تم إعداد حساب الإدارة مسبقاً، يرجى تسجيل الدخول',
+      });
+      return;
+    }
+
+    const pwHash = await hashPassword(password);
+    const [existingByEmail] = await db.select().from(users).where(eq(users.email, email)).limit(1);
+
+    const claimedUser = existingByEmail
+      ? (
+          await db
+            .update(users)
+            .set({
+              passwordHash: pwHash,
+              roleId: superAdminRole.id,
+              fullName: existingByEmail.fullName || fullName,
+              updatedAt: new Date(),
+            })
+            .where(eq(users.id, existingByEmail.id))
+            .returning()
+        )[0]
+      : (
+          await db
+            .insert(users)
+            .values({
+              email,
+              passwordHash: pwHash,
+              fullName,
+              roleId: superAdminRole.id,
+              preferredLang: 'ar',
+              isActive: true,
+            })
+            .returning()
+        )[0];
+
+    const signed = signSessionToken({
+      userId: claimedUser.id,
+      email: claimedUser.email,
+      roleCode: 'SUPER_ADMIN',
+    });
+    await persistSessionRecord(claimedUser.id, signed.jti, signed.expiresAt, 'ADMIN', req);
+    setSessionCookie(res, signed.token);
+    await logAudit(claimedUser.id, 'ADMIN_BOOTSTRAP_CLAIMED', 'USER', claimedUser.id, { email }, req.ip ?? '');
+
+    res.status(201).json({
+      token: signed.token,
+      user: {
+        id: claimedUser.id,
+        email: claimedUser.email,
+        fullName: claimedUser.fullName,
+        phone: claimedUser.phone ?? '',
+        roleCode: 'SUPER_ADMIN',
+        preferredLang: claimedUser.preferredLang,
+      },
+    });
+  });
+
+  router.post('/auth/register', async (req, res) => {
+    const body = req.body as {
+      email?: string;
+      password?: string;
+      fullName?: string;
+      phone?: string;
+      role?: string;
+      preferredLang?: string;
+      storeNameAr?: string;
+      storeNameEn?: string;
+      storeType?: string;
+      crNumber?: string;
+      addressText?: string;
+      city?: string;
+      lat?: number;
+      lng?: number;
+      vehicleType?: string;
+      plateNumber?: string;
+      nationalId?: string;
+      zoneId?: number;
+    };
+
+    const email = String(body.email || '').trim().toLowerCase();
+    const password = String(body.password || '');
+    const fullName = String(body.fullName || '').trim();
+    const phone = String(body.phone || '').trim();
+    const requestedRole = String(body.role || 'CUSTOMER').toUpperCase();
+    const preferredLang = body.preferredLang === 'en' ? 'en' : 'ar';
+
+    if (!email || !email.includes('@') || password.length < 6 || !fullName) {
+      res.status(400).json({
+        error: 'Full name, valid email, and password (min 6 chars) are required',
+        errorAr: 'يرجى إدخال الاسم والبريد الإلكتروني وكلمة مرور من 6 أحرف على الأقل',
+      });
+      return;
+    }
+
+    // Security: never allow public self-registration as ADMIN or SUPER_ADMIN
+    const allowedSelfRoles = ['CUSTOMER', 'MERCHANT', 'DRIVER'] as const;
+    if (!allowedSelfRoles.includes(requestedRole as (typeof allowedSelfRoles)[number])) {
+      res.status(403).json({
+        error: 'Self-registration is restricted to CUSTOMER, MERCHANT, or DRIVER',
+        errorAr: 'التسجيل الذاتي متاح فقط لحسابات العميل أو التاجر أو المندوب',
+      });
+      return;
+    }
+
+    const [existing] = await db.select().from(users).where(eq(users.email, email)).limit(1);
+    if (existing) {
+      res.status(409).json({
+        error: 'Email already registered',
+        errorAr: 'هذا البريد الإلكتروني مسجل مسبقاً',
+      });
+      return;
+    }
+
+    const [roleRow] = await db.select().from(roles).where(eq(roles.code, requestedRole)).limit(1);
+    if (!roleRow) {
+      res.status(500).json({ error: 'Role configuration missing' });
+      return;
+    }
+
+    const pwHash = await hashPassword(password);
+    const defaults = await getPlatformDeliveryDefaults();
+
+    const createdResult = await db.transaction(async (tx) => {
+      const [newUser] = await tx
+        .insert(users)
+        .values({
+          email,
+          passwordHash: pwHash,
+          fullName,
+          phone,
+          roleId: roleRow.id,
+          preferredLang,
+          isActive: true,
+        })
+        .returning();
+
+      let merchant = null;
+      let store = null;
+      let driver = null;
+
+      if (requestedRole === 'CUSTOMER') {
+        await tx.insert(customers).values({ userId: newUser.id, loyaltyPoints: 0 });
+        await tx.insert(wallets).values({ userId: newUser.id, currencyCode: defaults.currencyCode, balance: '0.00' });
+      } else if (requestedRole === 'MERCHANT') {
+        const sNameAr = String(body.storeNameAr || fullName).trim();
+        const sNameEn = String(body.storeNameEn || sNameAr).trim();
+        const sType = ['restaurant', 'grocery', 'pharmacy', 'retail'].includes(String(body.storeType))
+          ? String(body.storeType)
+          : 'restaurant';
+        const slug = slugify(sNameEn);
+        const [defaultZone] = await tx.select().from(deliveryZones).limit(1);
+
+        [merchant] = await tx
+          .insert(merchants)
+          .values({
+            ownerUserId: newUser.id,
+            nameAr: sNameAr,
+            nameEn: sNameEn,
+            businessNameAr: sNameAr,
+            businessNameEn: sNameEn,
+            crNumber: String(body.crNumber || '').trim(),
+            slug,
+            type: sType,
+            verificationStatus: 'PENDING',
+            commissionRateBps: defaults.defaultCommissionBps,
+            isOpen: true,
+          })
+          .returning();
+
+        [store] = await tx
+          .insert(stores)
+          .values({
+            merchantId: merchant.id,
+            zoneId: body.zoneId ?? defaultZone?.id ?? null,
+            nameAr: sNameAr,
+            nameEn: sNameEn,
+            slug,
+            type: sType,
+            addressText: String(body.addressText || defaults.defaultCity).trim(),
+            country: defaults.countryNameAr,
+            city: String(body.city || defaults.defaultCity).trim(),
+            currencyCode: defaults.currencyCode,
+            lat: Number.isFinite(Number(body.lat)) ? Number(body.lat) : defaults.defaultLat,
+            lng: Number.isFinite(Number(body.lng)) ? Number(body.lng) : defaults.defaultLng,
+            deliveryRadiusKm: 18,
+            deliveryFee: defaults.baseDeliveryFee.toFixed(2),
+            minOrderAmount: (defaults.currencyCode === 'YER' ? 1500 : 15).toFixed(2),
+            prepTimeMins: 20,
+            isOpen: true,
+          })
+          .returning();
+      } else if (requestedRole === 'DRIVER') {
+        const [defaultZone] = await tx.select().from(deliveryZones).limit(1);
+        [driver] = await tx
+          .insert(drivers)
+          .values({
+            userId: newUser.id,
+            zoneId: body.zoneId ?? defaultZone?.id ?? null,
+            vehicleType: String(body.vehicleType || 'MOTORCYCLE').toUpperCase(),
+            plateNumber: String(body.plateNumber || '').trim(),
+            nationalId: String(body.nationalId || '').trim(),
+            verificationStatus: 'PENDING',
+            isOnline: false,
+          })
+          .returning();
+        await tx.insert(wallets).values({ userId: newUser.id, currencyCode: defaults.currencyCode, balance: '0.00' });
+      }
+
+      return { newUser, merchant, store, driver };
+    });
+
+    const rememberMe = (req.body as { rememberMe?: boolean }).rememberMe !== false;
+    const ttlSeconds = rememberMe ? 30 * 86400 : 12 * 3600;
+    const signed = signSessionToken({
+      userId: createdResult.newUser.id,
+      email: createdResult.newUser.email,
+      roleCode: requestedRole,
+    }, ttlSeconds);
+    await persistSessionRecord(createdResult.newUser.id, signed.jti, signed.expiresAt, requestedRole, req);
+    setSessionCookie(res, signed.token);
+
+    await logAudit(
+      createdResult.newUser.id,
+      'USER_REGISTERED',
+      'USER',
+      createdResult.newUser.id,
+      { role: requestedRole, email },
+      req.ip ?? '',
+    );
+
+    res.status(201).json({
+      token: signed.token,
+      user: {
+        id: createdResult.newUser.id,
+        email: createdResult.newUser.email,
+        fullName: createdResult.newUser.fullName,
+        phone: createdResult.newUser.phone ?? '',
+        roleCode: requestedRole,
+        preferredLang: createdResult.newUser.preferredLang,
+      },
+      merchant: createdResult.merchant,
+      store: createdResult.store,
+      driver: createdResult.driver,
+    });
+  });
+
+  router.post('/auth/login', async (req, res) => {
+    const body = req.body as { email?: string; identifier?: string; phone?: string; password?: string; expectedPortal?: string };
+    const rawIdentifier = String(body.email || body.identifier || body.phone || '').trim();
+    const identifierLower = rawIdentifier.toLowerCase();
+    const password = String(body.password || '');
+
+    if (!rawIdentifier || !password) {
+      res.status(400).json({
+        error: 'Email or phone and password are required',
+        errorAr: 'يرجى إدخال البريد الإلكتروني أو رقم الجوال وكلمة المرور',
+      });
+      return;
+    }
+
+    // Brute-force lock check: max 12 failed attempts in last 15 mins
+    const recentFailures = await db
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(loginAttempts)
+      .where(
+        and(
+          eq(loginAttempts.email, identifierLower),
+          eq(loginAttempts.success, false),
+          sql`${loginAttempts.createdAt} > now() - interval '15 minutes'`,
+        ),
+      );
+    if ((recentFailures[0]?.cnt ?? 0) >= 12) {
+      res.status(429).json({
+        error: 'Too many failed login attempts. Try again in 15 minutes.',
+        errorAr: 'محاولات دخول فاشلة متكررة. يرجى الانتظار 15 دقيقة',
+      });
+      return;
+    }
+
+    const isEmailInput = identifierLower.includes('@');
+    const rawDigits = rawIdentifier.replace(/[^0-9]/g, '');
+    const localPhoneDigits = rawDigits.replace(/^(00967|967|0)/, '');
+    const rows = await db
+      .select({
+        user: users,
+        roleCode: roles.code,
+      })
+      .from(users)
+      .innerJoin(roles, eq(users.roleId, roles.id))
+      .where(
+        isEmailInput
+          ? eq(users.email, identifierLower)
+          : localPhoneDigits.length >= 7
+            ? sql`(
+                ${users.email} = ${identifierLower}
+                OR regexp_replace(coalesce(${users.phone}, ''), '[^0-9]', '', 'g') = ${rawDigits}
+                OR regexp_replace(regexp_replace(coalesce(${users.phone}, ''), '[^0-9]', '', 'g'), '^(00967|967|0)', '') = ${localPhoneDigits}
+              )`
+            : eq(users.email, identifierLower),
+      )
+      .limit(1);
+
+    const email = rows[0]?.user.email || identifierLower;
+    const record = rows[0];
+    if (!record || !record.user.isActive) {
+      await db.insert(loginAttempts).values({ email: identifierLower, ipAddress: req.ip ?? '', success: false, reason: 'USER_NOT_FOUND_OR_INACTIVE' });
+      res.status(401).json({
+        error: 'Invalid credentials or suspended account',
+        errorAr: 'بيانات الدخول غير صحيحة أو الحساب موقوف',
+      });
+      return;
+    }
+
+    const roleCode = record.roleCode === 'COURIER' ? 'DRIVER' : record.roleCode;
+    if (body.expectedPortal === 'CUSTOMER_APP' && roleCode !== 'CUSTOMER') {
+      const isDriverRole = roleCode === 'DRIVER';
+      const isAdminRole = ['ADMIN', 'SUPER_ADMIN'].includes(roleCode);
+      res.status(403).json({
+        errorCode: isDriverRole
+          ? 'DRIVER_ACCOUNT_DRIVER_APP_ONLY'
+          : isAdminRole
+            ? 'ADMIN_ACCOUNT_DESKTOP_ONLY'
+            : 'MERCHANT_ACCOUNT_DESKTOP_ONLY',
+        error: isDriverRole
+          ? 'This Driver account only signs into MAWASIL Driver App. Use a Customer account or register as a Customer here.'
+          : isAdminRole
+            ? 'This Administration account is for MAWASIL Desktop only. Please sign in or create a Customer account.'
+            : 'This Merchant account is for MAWASIL Desktop only. Please sign in or create a Customer account.',
+        errorAr: isDriverRole
+          ? 'هذا الحساب مسجل كمندوب توصيل ويُستخدم في تطبيق المندوب (MAWASIL Driver) فقط — يرجى تسجيل الدخول بحساب عميل أو إنشاء حساب جديد هنا.'
+          : isAdminRole
+            ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج MAWASIL Desktop فقط — يرجى تسجيل الدخول أو إنشاء حساب عميل هنا.'
+            : 'هذا الحساب مخصص للتاجر في برنامج MAWASIL Desktop فقط — يرجى تسجيل الدخول أو إنشاء حساب عميل هنا.',
+      });
+      return;
+    }
+
+    if (body.expectedPortal === 'DRIVER_APP' && roleCode !== 'DRIVER') {
+      const isCustomerRole = roleCode === 'CUSTOMER';
+      const isAdminRole = ['ADMIN', 'SUPER_ADMIN'].includes(roleCode);
+      res.status(403).json({
+        errorCode: isCustomerRole
+          ? 'CUSTOMER_ACCOUNT_CUSTOMER_APP_ONLY'
+          : isAdminRole
+            ? 'ADMIN_ACCOUNT_DESKTOP_ONLY'
+            : 'MERCHANT_ACCOUNT_DESKTOP_ONLY',
+        error: isCustomerRole
+          ? 'This Customer account only signs into MAWASIL Customer App or Web. Please sign in or register as a Driver here.'
+          : isAdminRole
+            ? 'This Administration account is for MAWASIL Desktop only. Please sign in or apply as a Driver.'
+            : 'This Merchant account is for MAWASIL Desktop only. Please sign in or apply as a Driver.',
+        errorAr: isCustomerRole
+          ? 'هذا الحساب مسجل كعميل ويُستخدم في تطبيق العميل (MAWASIL Customer) أو الموقع فقط — يرجى تسجيل الدخول بحساب مندوب أو تقديم طلب انضمام كمندوب.'
+          : isAdminRole
+            ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج MAWASIL Desktop فقط — يرجى تسجيل الدخول بحساب مندوب هنا.'
+            : 'هذا الحساب مخصص للتاجر في برنامج MAWASIL Desktop فقط — يرجى تسجيل الدخول بحساب مندوب هنا.',
+      });
+      return;
+    }
+
+    if (body.expectedPortal === 'MOBILE' && !['CUSTOMER', 'DRIVER'].includes(roleCode)) {
+      const isAdminRole = ['ADMIN', 'SUPER_ADMIN'].includes(roleCode);
+      res.status(403).json({
+        errorCode: isAdminRole ? 'ADMIN_ACCOUNT_DESKTOP_ONLY' : 'MERCHANT_ACCOUNT_DESKTOP_ONLY',
+        error: isAdminRole
+          ? 'This is an Administration account for MAWASIL Desktop only. Use a Customer or Driver account in the mobile app.'
+          : 'This is a Merchant account for MAWASIL Desktop only. Use a Customer or Driver account in the mobile app.',
+        errorAr: isAdminRole
+          ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج MAWASIL Desktop فقط ولا يُستخدم في تطبيق الجوال — يرجى الدخول أو إنشاء حساب عميل أو مندوب.'
+          : 'هذا الحساب مخصص للتاجر في برنامج MAWASIL Desktop فقط ولا يُستخدم في تطبيق الجوال — يرجى الدخول أو إنشاء حساب عميل أو مندوب.',
+      });
+      return;
+    }
+
+    const envAdminPasscode = process.env['ADMIN_BOOT_PASSCODE']?.trim();
+    let passwordValid = false;
+
+    if (record.user.passwordHash) {
+      passwordValid = await verifyPassword(password, record.user.passwordHash);
+    }
+    if (!passwordValid && (roleCode === 'SUPER_ADMIN' || roleCode === 'ADMIN') && envAdminPasscode) {
+      passwordValid = password === envAdminPasscode;
+    }
+
+    if (!passwordValid) {
+      await db.insert(loginAttempts).values({ email, ipAddress: req.ip ?? '', success: false, reason: 'INVALID_PASSWORD' });
+      res.status(401).json({
+        error: 'Invalid email or password',
+        errorAr: 'البريد الإلكتروني أو كلمة المرور غير صحيحة',
+      });
+      return;
+    }
+
+    if (body.expectedPortal === 'MERCHANT' && !['MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'].includes(roleCode)) {
+      res.status(403).json({
+        error: 'This account does not belong to MAWASIL MERCHANT',
+        errorAr: 'هذا الحساب غير مخوّل للدخول إلى بوابة التاجر',
+      });
+      return;
+    }
+    if (body.expectedPortal === 'DRIVER' && !['DRIVER', 'ADMIN', 'SUPER_ADMIN'].includes(roleCode)) {
+      res.status(403).json({
+        error: 'This account does not belong to MAWASIL DRIVER',
+        errorAr: 'هذا الحساب غير مخوّل للدخول إلى تطبيق المندوب',
+      });
+      return;
+    }
+    if (body.expectedPortal === 'ADMIN' && !['ADMIN', 'SUPER_ADMIN'].includes(roleCode)) {
+      res.status(403).json({
+        error: 'Admin authorization required',
+        errorAr: 'يتطلب هذا القسم صلاحية إدارة المنصة',
+      });
+      return;
+    }
+    if (body.expectedPortal === 'DESKTOP' && !['MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'].includes(roleCode)) {
+      res.status(403).json({
+        error: 'Desktop console is restricted to Merchant, Operations Admin, and System Admin roles',
+        errorAr: 'تطبيق سطح المكتب مخصص للتجار وإدارة العمليات وإدارة النظام فقط',
+      });
+      return;
+    }
+    if (body.expectedPortal === 'WEB' && roleCode !== 'CUSTOMER') {
+      res.status(403).json({
+        error: 'Public web portal is restricted to Customer accounts. Partners and staff use MAWASIL Desktop or Mobile.',
+        errorAr: 'البوابة العامة للويب مخصصة للعملاء فقط. للتجار والإدارة يرجى استخدام برنامج سطح المكتب MAWASIL Desktop، وللمندوب تطبيق الجوال.',
+      });
+      return;
+    }
+
+    const rememberMe = (req.body as { rememberMe?: boolean }).rememberMe !== false;
+    const ttlSeconds = rememberMe ? 30 * 86400 : 12 * 3600;
+    const signed = signSessionToken({
+      userId: record.user.id,
+      email: record.user.email,
+      roleCode,
+    }, ttlSeconds);
+    await Promise.all([
+      persistSessionRecord(record.user.id, signed.jti, signed.expiresAt, body.expectedPortal || roleCode, req),
+      db.insert(loginAttempts).values({ email, ipAddress: req.ip ?? '', success: true, reason: 'OK' }),
+    ]);
+    setSessionCookie(res, signed.token);
+
+    res.json({
+      token: signed.token,
+      user: {
+        id: record.user.id,
+        email: record.user.email,
+        fullName: record.user.fullName,
+        phone: record.user.phone ?? '',
+        roleCode,
+        preferredLang: record.user.preferredLang,
+      },
+    });
+  });
+
+  router.post('/auth/firebase', async (req, res) => {
+    const authHeader = req.headers.authorization;
+    const bodyToken = (req.body as { idToken?: string })?.idToken;
+    const idToken =
+      authHeader && authHeader.startsWith('Bearer ')
+        ? authHeader.slice('Bearer '.length).trim()
+        : bodyToken?.trim();
+
+    if (!idToken) {
+      res.status(401).json({ error: 'Firebase ID token is required' });
+      return;
+    }
+
+    try {
+      const decoded = await adminAuth.verifyIdToken(idToken);
+      const email = (decoded.email || '').trim().toLowerCase();
+      if (!email) {
+        res.status(400).json({ error: 'Verified account must have an email' });
+        return;
+      }
+
+      const [existing] = await db
+        .select({ user: users, roleCode: roles.code })
+        .from(users)
+        .innerJoin(roles, eq(users.roleId, roles.id))
+        .where(eq(users.email, email))
+        .limit(1);
+
+      let userRecord = existing?.user;
+      let roleCode = existing?.roleCode === 'COURIER' ? 'DRIVER' : existing?.roleCode;
+
+      if (!userRecord) {
+        const targetRoleCode = email === 'saeed.mamri2017@gmail.com' ? 'SUPER_ADMIN' : 'CUSTOMER';
+        const [roleRow] = await db.select().from(roles).where(eq(roles.code, targetRoleCode)).limit(1);
+        const [inserted] = await db
+          .insert(users)
+          .values({
+            uid: decoded.uid,
+            email,
+            fullName: decoded.name || email.split('@')[0] || 'مستخدم مواصل',
+            phone: decoded.phone_number || '',
+            roleId: roleRow.id,
+            preferredLang: 'ar',
+            avatarUrl: decoded.picture || '',
+            isActive: true,
+          })
+          .returning();
+
+        userRecord = inserted;
+        roleCode = targetRoleCode;
+
+        if (targetRoleCode === 'CUSTOMER') {
+          await db.insert(customers).values({ userId: inserted.id, loyaltyPoints: 0 });
+        }
+      } else if (!userRecord.uid) {
+        await db.update(users).set({ uid: decoded.uid }).where(eq(users.id, userRecord.id));
+      }
+
+      const signed = signSessionToken({
+        userId: userRecord.id,
+        email: userRecord.email,
+        roleCode: roleCode || 'CUSTOMER',
+      });
+      await persistSessionRecord(userRecord.id, signed.jti, signed.expiresAt, 'FIREBASE', req);
+      setSessionCookie(res, signed.token);
+
+      res.json({
+        token: signed.token,
+        user: {
+          id: userRecord.id,
+          email: userRecord.email,
+          fullName: userRecord.fullName,
+          phone: userRecord.phone ?? '',
+          roleCode: roleCode || 'CUSTOMER',
+          preferredLang: userRecord.preferredLang,
+        },
+      });
+    } catch (err) {
+      console.error('Firebase token verification error:', err);
+      res.status(401).json({ error: 'Invalid Firebase token' });
+    }
+  });
+
+  router.post('/auth/logout', optionalAuth, async (req: AuthRequest, res) => {
+    if (req.authJti) {
+      await db.update(sessions).set({ revokedAt: new Date() }).where(eq(sessions.tokenJti, req.authJti));
+    }
+    clearSessionCookie(res);
+    res.json({ ok: true });
+  });
+
+  async function buildAuthProfile(authUser: AuthenticatedUser) {
+    let customer = null;
+    let customerAddresses: Array<typeof addresses.$inferSelect> = [];
+    let merchant = null;
+    let merchantStores: Array<typeof stores.$inferSelect> = [];
+    let driver = null;
+
+    if (authUser.roleCode === 'CUSTOMER') {
+      customer = await ensureCustomerRow(authUser);
+      customerAddresses = await db
+        .select()
+        .from(addresses)
+        .where(eq(addresses.customerId, customer.id))
+        .orderBy(desc(addresses.isDefault), desc(addresses.id));
+    } else if (authUser.roleCode === 'MERCHANT' || authUser.roleCode === 'MERCHANT_STAFF') {
+      const scope = await resolveMerchantScope(authUser);
+      merchant = scope.merchant;
+      merchantStores = scope.stores;
+    } else if (authUser.roleCode === 'DRIVER') {
+      const [drv] = await db.select().from(drivers).where(eq(drivers.userId, authUser.id)).limit(1);
+      driver = drv ?? null;
+    }
+
+    const unreadNotifs = await db
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(notifications)
+      .where(and(eq(notifications.userId, authUser.id), eq(notifications.isRead, false)));
+
+    return {
+      authenticated: true,
+      user: authUser,
+      customer,
+      addresses: customerAddresses,
+      merchant,
+      stores: merchantStores,
+      driver,
+      unreadNotifications: unreadNotifs[0]?.cnt ?? 0,
+    };
+  }
+
+  router.get('/auth/session', optionalAuth, async (req: AuthRequest, res) => {
+    if (!req.authUser) {
+      res.json({ authenticated: false, user: null, addresses: [] });
+      return;
+    }
+    res.json(await buildAuthProfile(req.authUser));
+  });
+
+  router.get('/auth/me', requireAuth, async (req: AuthRequest, res) => {
+    res.json(await buildAuthProfile(req.authUser!));
+  });
+
+  router.patch('/auth/profile', requireAuth, async (req: AuthRequest, res) => {
+    const authUser = req.authUser!;
+    const body = req.body as { fullName?: string; phone?: string; preferredLang?: string };
+    const updates: Partial<typeof users.$inferInsert> = { updatedAt: new Date() };
+    if (body.fullName && body.fullName.trim()) updates.fullName = body.fullName.trim();
+    if (typeof body.phone === 'string') updates.phone = body.phone.trim();
+    if (body.preferredLang === 'ar' || body.preferredLang === 'en') updates.preferredLang = body.preferredLang;
+
+    const [updated] = await db
+      .update(users)
+      .set(updates)
+      .where(eq(users.id, authUser.id))
+      .returning();
+
+    res.json({
+      user: {
+        id: updated.id,
+        email: updated.email,
+        fullName: updated.fullName,
+        phone: updated.phone ?? '',
+        roleCode: authUser.roleCode,
+        preferredLang: updated.preferredLang,
+      },
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 3. PUBLIC CUSTOMER STOREFRONT DISCOVERY
+  // ---------------------------------------------------------------------------
+  router.get('/public/zones', async (_req, res) => {
+    const zones = await db
+      .select()
+      .from(deliveryZones)
+      .where(eq(deliveryZones.isActive, true))
+      .orderBy(deliveryZones.id);
+    res.json({ zones });
+  });
+
+  router.get('/public/promotions', async (_req, res) => {
+    const activePromos = await db
+      .select()
+      .from(promotions)
+      .where(eq(promotions.isActive, true))
+      .orderBy(desc(promotions.id));
+    res.json({ promotions: activePromos });
+  });
+
+  router.get('/public/stores', async (req, res) => {
+    const typeFilter = String(req.query.type || '').trim();
+    const search = String(req.query.search || '').trim().toLowerCase();
+    const zoneIdFilter = req.query.zoneId ? Number(req.query.zoneId) : null;
+
+    const rows = await db
+      .select({
+        store: stores,
+        merchantStatus: merchants.verificationStatus,
+        merchantOpen: merchants.isOpen,
+      })
+      .from(stores)
+      .innerJoin(merchants, eq(stores.merchantId, merchants.id))
+      .orderBy(desc(stores.isOpen), stores.id);
+
+    const filtered = rows
+      .filter((r) => r.merchantStatus === 'APPROVED')
+      .filter((r) => !typeFilter || typeFilter === 'all' || r.store.type === typeFilter)
+      .filter((r) => !zoneIdFilter || r.store.zoneId === zoneIdFilter)
+      .filter((r) => {
+        if (!search) return true;
+        return (
+          r.store.nameAr.toLowerCase().includes(search) ||
+          r.store.nameEn.toLowerCase().includes(search) ||
+          r.store.descriptionAr.toLowerCase().includes(search) ||
+          r.store.descriptionEn.toLowerCase().includes(search)
+        );
+      })
+      .map((r) => ({
+        ...r.store,
+        isOpen: r.store.isOpen && r.merchantOpen,
+      }));
+
+    res.json({ stores: filtered });
+  });
+
+  router.get('/public/stores/:slug', async (req, res) => {
+    const slug = String(req.params.slug || '').trim();
+    const rows = await db
+      .select({
+        store: stores,
+        merchantStatus: merchants.verificationStatus,
+      })
+      .from(stores)
+      .innerJoin(merchants, eq(stores.merchantId, merchants.id))
+      .where(eq(stores.slug, slug))
+      .limit(1);
+
+    const found = rows[0];
+    if (!found || found.merchantStatus !== 'APPROVED') {
+      res.status(404).json({ error: 'Store not found', errorAr: 'المتجر غير موجود' });
+      return;
+    }
+
+    const storeCategories = await db
+      .select()
+      .from(categories)
+      .where(and(eq(categories.storeId, found.store.id), eq(categories.isActive, true)))
+      .orderBy(categories.sortOrder, categories.id);
+
+    const storeProducts = await db
+      .select()
+      .from(products)
+      .where(eq(products.storeId, found.store.id))
+      .orderBy(products.id);
+
+    const storeReviews = await db
+      .select()
+      .from(reviews)
+      .where(eq(reviews.storeId, found.store.id))
+      .orderBy(desc(reviews.createdAt))
+      .limit(15);
+
+    res.json({
+      store: found.store,
+      categories: storeCategories,
+      products: storeProducts,
+      reviews: storeReviews,
+    });
+  });
+
+  router.post('/public/quote', async (req, res) => {
+    const body = req.body as {
+      storeId?: number;
+      items?: Array<{ productId: number; quantity: number; selectedOptionIds?: string[] }>;
+      couponCode?: string;
+      deliveryLat?: number;
+      deliveryLng?: number;
+    };
+
+    if (!body.storeId || !Array.isArray(body.items) || body.items.length === 0) {
+      res.status(400).json({ error: 'storeId and items are required' });
+      return;
+    }
+
+    const [store] = await db.select().from(stores).where(eq(stores.id, body.storeId)).limit(1);
+    if (!store) {
+      res.status(404).json({ error: 'Store not found' });
+      return;
+    }
+    const [merchant] = await db.select().from(merchants).where(eq(merchants.id, store.merchantId)).limit(1);
+
+    const productIds = body.items.map((i) => Number(i.productId)).filter((id) => Number.isInteger(id) && id > 0);
+    if (productIds.length === 0) {
+      res.status(400).json({ error: 'Valid items are required' });
+      return;
+    }
+
+    const dbProducts = await db
+      .select()
+      .from(products)
+      .where(and(eq(products.storeId, store.id), inArray(products.id, productIds)));
+
+    const pricedItems: Array<{ unitPrice: number; quantity: number; optionsDeltaSum: number }> = [];
+    for (const item of body.items) {
+      const prod = dbProducts.find((p) => p.id === item.productId);
+      if (!prod || !prod.isAvailable) {
+        res.status(400).json({ error: `Unavailable product ${item.productId}` });
+        return;
+      }
+      const qty = Math.max(1, Math.min(50, Math.floor(Number(item.quantity) || 1)));
+      const opts = (prod.optionsJson ?? []).filter((o) => (item.selectedOptionIds ?? []).includes(o.id));
+      const optDelta = opts.reduce((s, o) => s + Number(o.priceDelta || 0), 0);
+      pricedItems.push({ unitPrice: Number(prod.price), quantity: qty, optionsDeltaSum: optDelta });
+    }
+
+    let distanceKm = 2.5;
+    if (typeof body.deliveryLat === 'number' && typeof body.deliveryLng === 'number') {
+      distanceKm = calculateDistanceKm(
+        { lat: store.lat, lng: store.lng },
+        { lat: body.deliveryLat, lng: body.deliveryLng },
+      );
+    }
+
+    let couponRule = null;
+    if (body.couponCode?.trim()) {
+      const [foundCoupon] = await db
+        .select()
+        .from(coupons)
+        .where(eq(coupons.code, body.couponCode.trim().toUpperCase()))
+        .limit(1);
+      if (foundCoupon && (!foundCoupon.storeId || foundCoupon.storeId === store.id)) {
+        couponRule = {
+          code: foundCoupon.code,
+          discountType: foundCoupon.discountType as 'PERCENT' | 'FIXED',
+          discountValue: Number(foundCoupon.discountValue),
+          minOrderAmount: Number(foundCoupon.minOrderAmount),
+          maxDiscount: Number(foundCoupon.maxDiscount),
+          isActive: foundCoupon.isActive,
+          expiresAt: foundCoupon.expiresAt,
+          usedCount: foundCoupon.usedCount,
+          usageLimit: foundCoupon.usageLimit,
+        };
+      }
+    }
+
+    const defaults = await getPlatformDeliveryDefaults();
+    const currencyCode = store.currencyCode || defaults.currencyCode;
+    const pricing = calculateOrderPricing({
+      currencyCode,
+      items: pricedItems,
+      baseDeliveryFee: Number(store.deliveryFee),
+      distanceKm,
+      extraPerKmFee: defaults.extraPerKmFee,
+      minDriverEarning: defaults.minDriverEarning,
+      commissionRateBps: merchant?.commissionRateBps ?? defaults.defaultCommissionBps,
+      coupon: couponRule,
+    });
+
+    res.json({
+      distanceKm,
+      currencyCode,
+      pricing,
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 4. CUSTOMER ROUTES
+  // ---------------------------------------------------------------------------
+  router.get('/customer/addresses', requireAuth, async (req: AuthRequest, res) => {
+    const customer = await ensureCustomerRow(req.authUser!);
+    const list = await db
+      .select()
+      .from(addresses)
+      .where(eq(addresses.customerId, customer.id))
+      .orderBy(desc(addresses.isDefault), desc(addresses.id));
+    res.json({ addresses: list });
+  });
+
+  router.post('/customer/addresses', requireAuth, async (req: AuthRequest, res) => {
+    const customer = await ensureCustomerRow(req.authUser!);
+    const body = req.body as {
+      label?: string;
+      city?: string;
+      district?: string;
+      street?: string;
+      building?: string;
+      lat?: number;
+      lng?: number;
+      isDefault?: boolean;
+    };
+
+    if (!body.label?.trim() || !body.district?.trim() || !body.street?.trim()) {
+      res.status(400).json({ error: 'Label, district, and street are required', errorAr: 'الاسم والحي والشارع مطلوبة' });
+      return;
+    }
+
+    const lat = Number(body.lat);
+    const lng = Number(body.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      res.status(400).json({ error: 'Valid coordinates required', errorAr: 'يرجى تحديد الموقع على الخريطة' });
+      return;
+    }
+
+    if (body.isDefault) {
+      await db.update(addresses).set({ isDefault: false }).where(eq(addresses.customerId, customer.id));
+    }
+
+    const defaults = await getPlatformDeliveryDefaults();
+    const [created] = await db
+      .insert(addresses)
+      .values({
+        customerId: customer.id,
+        label: body.label.trim(),
+        city: (body.city || defaults.defaultCity).trim(),
+        district: body.district.trim(),
+        street: body.street.trim(),
+        building: (body.building || '').trim(),
+        lat,
+        lng,
+        isDefault: Boolean(body.isDefault),
+      })
+      .returning();
+
+    res.status(201).json({ address: created });
+  });
+
+  router.patch('/customer/addresses/:id', requireAuth, async (req: AuthRequest, res) => {
+    const addrId = parsePositiveId(req.params.id);
+    if (!addrId) {
+      res.status(400).json({ error: 'Invalid address ID' });
+      return;
+    }
+    const customer = await ensureCustomerRow(req.authUser!);
+    const body = req.body as {
+      label?: string;
+      city?: string;
+      district?: string;
+      street?: string;
+      building?: string;
+      lat?: number;
+      lng?: number;
+      isDefault?: boolean;
+    };
+
+    const patch: Partial<typeof addresses.$inferInsert> = {};
+    if (body.label?.trim()) patch.label = body.label.trim();
+    if (body.city?.trim()) patch.city = body.city.trim();
+    if (body.district?.trim()) patch.district = body.district.trim();
+    if (body.street?.trim()) patch.street = body.street.trim();
+    if (typeof body.building === 'string') patch.building = body.building.trim();
+    if (Number.isFinite(Number(body.lat)) && Number.isFinite(Number(body.lng))) {
+      patch.lat = Number(body.lat);
+      patch.lng = Number(body.lng);
+    }
+    if (typeof body.isDefault === 'boolean') {
+      if (body.isDefault) {
+        await db.update(addresses).set({ isDefault: false }).where(eq(addresses.customerId, customer.id));
+      }
+      patch.isDefault = body.isDefault;
+    }
+
+    const [updated] = await db
+      .update(addresses)
+      .set(patch)
+      .where(and(eq(addresses.id, addrId), eq(addresses.customerId, customer.id)))
+      .returning();
+
+    if (!updated) {
+      res.status(404).json({ error: 'Address not found', errorAr: 'العنوان غير موجود' });
+      return;
+    }
+    res.json({ address: updated });
+  });
+
+  router.delete('/customer/addresses/:id', requireAuth, async (req: AuthRequest, res) => {
+    const addrId = parsePositiveId(req.params.id);
+    if (!addrId) {
+      res.status(400).json({ error: 'Invalid address ID' });
+      return;
+    }
+    const customer = await ensureCustomerRow(req.authUser!);
+    await db
+      .delete(addresses)
+      .where(and(eq(addresses.id, addrId), eq(addresses.customerId, customer.id)));
+    res.json({ ok: true });
+  });
+
+  router.get('/customer/favorites', requireAuth, async (req: AuthRequest, res) => {
+    const customer = await ensureCustomerRow(req.authUser!);
+    const favRows = await db
+      .select({
+        favorite: favorites,
+        store: stores,
+      })
+      .from(favorites)
+      .innerJoin(stores, eq(favorites.storeId, stores.id))
+      .where(eq(favorites.customerId, customer.id))
+      .orderBy(desc(favorites.createdAt));
+
+    res.json({
+      favorites: favRows.map((r) => ({ ...r.store, favoriteId: r.favorite.id })),
+    });
+  });
+
+  router.post('/customer/favorites/:storeId', requireAuth, async (req: AuthRequest, res) => {
+    const storeId = parsePositiveId(req.params.storeId);
+    if (!storeId) {
+      res.status(400).json({ error: 'Invalid store ID' });
+      return;
+    }
+    const customer = await ensureCustomerRow(req.authUser!);
+    const existing = await db
+      .select()
+      .from(favorites)
+      .where(and(eq(favorites.customerId, customer.id), eq(favorites.storeId, storeId)))
+      .limit(1);
+
+    if (existing[0]) {
+      await db.delete(favorites).where(eq(favorites.id, existing[0].id));
+      res.json({ isFavorite: false });
+      return;
+    }
+
+    await db.insert(favorites).values({ customerId: customer.id, storeId });
+    res.json({ isFavorite: true });
+  });
+
+  router.get('/customer/orders', requireAuth, async (req: AuthRequest, res) => {
+    const customer = await ensureCustomerRow(req.authUser!);
+    const customerOrders = await db
+      .select()
+      .from(orders)
+      .where(eq(orders.customerId, customer.id))
+      .orderBy(desc(orders.createdAt));
+
+    if (customerOrders.length === 0) {
+      res.json({ orders: [] });
+      return;
+    }
+
+    const orderIds = customerOrders.map((o) => o.id);
+    const items = await db.select().from(orderItems).where(inArray(orderItems.orderId, orderIds));
+    const storeIds = [...new Set(customerOrders.map((o) => o.storeId).filter(Boolean) as number[])];
+    const storeRows = storeIds.length > 0 ? await db.select().from(stores).where(inArray(stores.id, storeIds)) : [];
+    const driverIds = [...new Set(customerOrders.map((o) => o.driverId).filter(Boolean) as number[])];
+    const driverRows = driverIds.length > 0
+      ? await db
+          .select({
+            driver: drivers,
+            userFullName: users.fullName,
+            userPhone: users.phone,
+          })
+          .from(drivers)
+          .innerJoin(users, eq(drivers.userId, users.id))
+          .where(inArray(drivers.id, driverIds))
+      : [];
+
+    const enriched = customerOrders.map((order) => {
+      const store = storeRows.find((s) => s.id === order.storeId) ?? null;
+      const drv = driverRows.find((d) => d.driver.id === order.driverId) ?? null;
+      return {
+        ...order,
+        items: items.filter((it) => it.orderId === order.id),
+        store: store
+          ? { id: store.id, nameAr: store.nameAr, nameEn: store.nameEn, slug: store.slug, lat: store.lat, lng: store.lng, imageUrl: store.imageUrl }
+          : null,
+        driver: drv
+          ? {
+              id: drv.driver.id,
+              fullName: drv.userFullName,
+              phone: drv.userPhone,
+              vehicleType: drv.driver.vehicleType,
+              plateNumber: drv.driver.plateNumber,
+              currentLat: drv.driver.currentLat,
+              currentLng: drv.driver.currentLng,
+              lastLocationAt: drv.driver.lastLocationAt,
+            }
+          : null,
+      };
+    });
+
+    res.json({ orders: enriched });
+  });
+
+  router.get('/customer/orders/:id', requireAuth, async (req: AuthRequest, res) => {
+    const orderId = parsePositiveId(req.params.id);
+    if (!orderId) {
+      res.status(400).json({ error: 'Invalid order ID' });
+      return;
+    }
+
+    const customer = await ensureCustomerRow(req.authUser!);
+    const [order] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+    if (!order) {
+      res.status(404).json({ error: 'Order not found' });
+      return;
+    }
+
+    if (order.customerId !== customer.id && req.authUser!.roleCode !== 'ADMIN' && req.authUser!.roleCode !== 'SUPER_ADMIN') {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+
+    const items = await db.select().from(orderItems).where(eq(orderItems.orderId, order.id));
+    const history = await db
+      .select()
+      .from(statusHistory)
+      .where(eq(statusHistory.orderId, order.id))
+      .orderBy(statusHistory.createdAt);
+
+    const [store] = order.storeId
+      ? await db.select().from(stores).where(eq(stores.id, order.storeId)).limit(1)
+      : [null];
+
+    let driverInfo = null;
+    if (order.driverId) {
+      const [drv] = await db
+        .select({
+          driver: drivers,
+          fullName: users.fullName,
+          phone: users.phone,
+        })
+        .from(drivers)
+        .innerJoin(users, eq(drivers.userId, users.id))
+        .where(eq(drivers.id, order.driverId))
+        .limit(1);
+
+      if (drv) {
+        driverInfo = {
+          id: drv.driver.id,
+          fullName: drv.fullName,
+          phone: drv.phone,
+          vehicleType: drv.driver.vehicleType,
+          plateNumber: drv.driver.plateNumber,
+          // Strictly return real GPS only when non-null
+          currentLat: drv.driver.currentLat,
+          currentLng: drv.driver.currentLng,
+          lastLocationAt: drv.driver.lastLocationAt,
+        };
+      }
+    }
+
+    const [existingReview] = await db.select().from(reviews).where(eq(reviews.orderId, order.id)).limit(1);
+
+    res.json({
+      order,
+      items,
+      history,
+      store,
+      driver: driverInfo,
+      review: existingReview ?? null,
+    });
+  });
+
+  router.post('/customer/orders', requireAuth, async (req: AuthRequest, res) => {
+    const authUser = req.authUser!;
+    const customer = await ensureCustomerRow(authUser);
+
+    const body = req.body as {
+      storeId?: number;
+      addressId?: number;
+      deliveryAddressText?: string;
+      deliveryLat?: number;
+      deliveryLng?: number;
+      address?: { city?: string; district?: string; street?: string; building?: string; lat?: number; lng?: number };
+      paymentMethod?: string;
+      couponCode?: string;
+      notes?: string;
+      idempotencyKey?: string;
+      items?: Array<{ productId: number; quantity: number; selectedOptionIds?: string[] }>;
+    };
+
+    const idempotencyKey = String(body.idempotencyKey || req.headers['idempotency-key'] || '').trim().slice(0, 120);
+    if (idempotencyKey) {
+      const [existingOrder] = await db
+        .select()
+        .from(orders)
+        .where(and(eq(orders.customerId, customer.id), eq(orders.idempotencyKey, idempotencyKey)))
+        .limit(1);
+      if (existingOrder) {
+        res.status(200).json({ order: existingOrder, deduplicated: true });
+        return;
+      }
+    }
+
+    if (!body.storeId || !Array.isArray(body.items) || body.items.length === 0) {
+      res.status(400).json({ error: 'Store and at least one item are required', errorAr: 'يجب اختيار المتجر ومنتج واحد على الأقل' });
+      return;
+    }
+
+    const [store] = await db.select().from(stores).where(eq(stores.id, Number(body.storeId))).limit(1);
+    if (!store) {
+      res.status(404).json({ error: 'Store not found', errorAr: 'المتجر غير موجود' });
+      return;
+    }
+    const [merchant] = await db.select().from(merchants).where(eq(merchants.id, store.merchantId)).limit(1);
+    if (!merchant || merchant.verificationStatus !== 'APPROVED' || !store.isOpen || !merchant.isOpen || store.isTemporarilyClosed) {
+      res.status(400).json({ error: 'Store is currently closed or unavailable', errorAr: 'المتجر مغلق حالياً أو غير متاح' });
+      return;
+    }
+
+    let deliveryAddressText = String(body.deliveryAddressText || '').trim();
+    let deliveryLat = Number(body.deliveryLat);
+    let deliveryLng = Number(body.deliveryLng);
+    let resolvedAddressId: number | null = null;
+
+    if (!deliveryAddressText && body.address && typeof body.address === 'object') {
+      deliveryAddressText = [body.address.city, body.address.district, body.address.street, body.address.building]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean)
+        .join(' - ');
+      if (!Number.isFinite(deliveryLat) && Number.isFinite(Number(body.address.lat))) {
+        deliveryLat = Number(body.address.lat);
+      }
+      if (!Number.isFinite(deliveryLng) && Number.isFinite(Number(body.address.lng))) {
+        deliveryLng = Number(body.address.lng);
+      }
+    }
+
+    if (body.addressId) {
+      const [addr] = await db
+        .select()
+        .from(addresses)
+        .where(and(eq(addresses.id, Number(body.addressId)), eq(addresses.customerId, customer.id)))
+        .limit(1);
+      if (!addr) {
+        res.status(404).json({ error: 'Selected address not found' });
+        return;
+      }
+      resolvedAddressId = addr.id;
+      deliveryAddressText = `${addr.city} - ${addr.district} - ${addr.street} ${addr.building || ''}`.trim();
+      deliveryLat = addr.lat;
+      deliveryLng = addr.lng;
+    }
+
+    if (!deliveryAddressText || !Number.isFinite(deliveryLat) || !Number.isFinite(deliveryLng)) {
+      res.status(400).json({
+        error: 'Delivery address and coordinates are required',
+        errorAr: 'يرجى تحديد عنوان التوصيل والإحداثيات',
+      });
+      return;
+    }
+
+    const productIds = body.items.map((i) => Number(i.productId)).filter((id) => Number.isInteger(id) && id > 0);
+    const dbProducts = await db
+      .select()
+      .from(products)
+      .where(and(eq(products.storeId, store.id), inArray(products.id, productIds)));
+
+    const orderItemInputs: Array<{
+      productId: number;
+      productNameAr: string;
+      productNameEn: string;
+      quantity: number;
+      unitPrice: string;
+      customizationsJson: Array<{ id: string; nameAr: string; nameEn: string; priceDelta: number }>;
+      lineTotal: string;
+    }> = [];
+
+    let subtotal = 0;
+    const pricedItems: Array<{ unitPrice: number; quantity: number; optionsDeltaSum: number }> = [];
+    for (const reqItem of body.items) {
+      const prod = dbProducts.find((p) => p.id === reqItem.productId);
+      if (!prod || !prod.isAvailable) {
+        res.status(400).json({ error: `Product ${reqItem.productId} is unavailable in this store` });
+        return;
+      }
+      const qty = Math.max(1, Math.min(50, Math.floor(Number(reqItem.quantity) || 1)));
+      if (prod.stockQty < qty) {
+        res.status(400).json({
+          error: `Insufficient stock for ${prod.nameEn}`,
+          errorAr: `الكمية المطلوبة غير متوفرة للمنتج: ${prod.nameAr}`,
+        });
+        return;
+      }
+
+      const selectedOpts = (prod.optionsJson ?? []).filter((o) => (reqItem.selectedOptionIds ?? []).includes(o.id));
+      const optDeltaSum = selectedOpts.reduce((sum, o) => sum + Number(o.priceDelta || 0), 0);
+      const unitPriceNum = Number(prod.price) + optDeltaSum;
+      const lineTotalNum = unitPriceNum * qty;
+      subtotal += lineTotalNum;
+      pricedItems.push({ unitPrice: Number(prod.price), quantity: qty, optionsDeltaSum: optDeltaSum });
+
+      orderItemInputs.push({
+        productId: prod.id,
+        productNameAr: prod.nameAr,
+        productNameEn: prod.nameEn,
+        quantity: qty,
+        unitPrice: unitPriceNum.toFixed(2),
+        customizationsJson: selectedOpts,
+        lineTotal: lineTotalNum.toFixed(2),
+      });
+    }
+
+    const defaults = await getPlatformDeliveryDefaults();
+    const currencyCode = store.currencyCode || defaults.currencyCode;
+    const symAr = currencyCode === 'YER' ? 'ر.ي' : currencyCode;
+
+    if (subtotal < Number(store.minOrderAmount)) {
+      res.status(400).json({
+        error: `Minimum order is ${store.minOrderAmount} ${currencyCode}`,
+        errorAr: `الحد الأدنى للطلب من هذا المتجر هو ${store.minOrderAmount} ${symAr}`,
+      });
+      return;
+    }
+
+    const distanceKm = calculateDistanceKm(
+      { lat: store.lat, lng: store.lng },
+      { lat: deliveryLat, lng: deliveryLng },
+    );
+
+    let couponIdToIncrement: number | null = null;
+    let couponRule = null;
+    const cleanCode = String(body.couponCode || '').trim().toUpperCase();
+    if (cleanCode) {
+      const [foundCoupon] = await db.select().from(coupons).where(eq(coupons.code, cleanCode)).limit(1);
+      if (foundCoupon && (!foundCoupon.storeId || foundCoupon.storeId === store.id)) {
+        couponIdToIncrement = foundCoupon.id;
+        couponRule = {
+          code: foundCoupon.code,
+          discountType: foundCoupon.discountType as 'PERCENT' | 'FIXED',
+          discountValue: Number(foundCoupon.discountValue),
+          minOrderAmount: Number(foundCoupon.minOrderAmount),
+          maxDiscount: Number(foundCoupon.maxDiscount),
+          isActive: foundCoupon.isActive,
+          expiresAt: foundCoupon.expiresAt,
+          usedCount: foundCoupon.usedCount,
+          usageLimit: foundCoupon.usageLimit,
+        };
+      }
+    }
+
+    const pricing = calculateOrderPricing({
+      currencyCode,
+      items: pricedItems,
+      baseDeliveryFee: Number(store.deliveryFee),
+      distanceKm,
+      extraPerKmFee: defaults.extraPerKmFee,
+      minDriverEarning: defaults.minDriverEarning,
+      commissionRateBps: merchant.commissionRateBps,
+      coupon: couponRule,
+    });
+
+    const requestedMethod = String(body.paymentMethod || 'COD').toUpperCase();
+    const paymentMethod = ['COD', 'WALLET', 'CARD'].includes(requestedMethod) ? requestedMethod : 'COD';
+    const orderNumber = `MW-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 899999)}`;
+    const deliveryOtpCode = defaults.deliveryOtpRequired ? String(crypto.randomInt(1000, 9999)) : '';
+
+    if (paymentMethod === 'WALLET') {
+      const custWallet = await ensureWalletForUser(authUser.id, currencyCode);
+      if (Number(custWallet.balance) < pricing.totalAmount) {
+        res.status(400).json({
+          error: 'Insufficient wallet balance',
+          errorAr: 'رصيد المحفظة غير كافٍ لإتمام هذا الطلب',
+        });
+        return;
+      }
+    }
+
+    const createdOrder = await db.transaction(async (tx) => {
+      if (paymentMethod === 'WALLET') {
+        const [wRow] = await tx.select().from(wallets).where(eq(wallets.userId, authUser.id)).limit(1);
+        const currentBal = Number(wRow?.balance ?? 0);
+        if (!wRow || currentBal < pricing.totalAmount) {
+          throw new Error('INSUFFICIENT_WALLET');
+        }
+        await tx
+          .update(wallets)
+          .set({ balance: (currentBal - pricing.totalAmount).toFixed(2), updatedAt: new Date() })
+          .where(eq(wallets.id, wRow.id));
+
+        await tx.insert(walletTransactions).values({
+          walletId: wRow.id,
+          type: 'DEBIT',
+          amount: pricing.totalAmount.toFixed(2),
+          referenceType: 'ORDER',
+          referenceId: orderNumber,
+          note: `دفع طلب رقم ${orderNumber}`,
+        });
+      }
+
+      const [insertedOrder] = await tx
+        .insert(orders)
+        .values({
+          orderNumber,
+          idempotencyKey,
+          customerId: customer.id,
+          merchantId: merchant.id,
+          storeId: store.id,
+          addressId: resolvedAddressId,
+          status: 'PENDING',
+          paymentMethod,
+          paymentStatus: paymentMethod === 'WALLET' ? 'PAID' : 'UNPAID',
+          currencyCode,
+          subtotal: pricing.subtotal.toFixed(2),
+          deliveryFee: pricing.deliveryFee.toFixed(2),
+          discountAmount: pricing.discountAmount.toFixed(2),
+          totalAmount: pricing.totalAmount.toFixed(2),
+          commissionAmount: pricing.commissionAmount.toFixed(2),
+          merchantNetAmount: pricing.merchantNetAmount.toFixed(2),
+          driverEarning: pricing.courierEarning.toFixed(2),
+          couponCode: pricing.couponApplied && couponRule ? couponRule.code : '',
+          notes: String(body.notes || '').trim(),
+          deliveryAddressText,
+          deliveryLat,
+          deliveryLng,
+          deliveryOtpCode,
+        })
+        .returning();
+
+      await tx.insert(orderItems).values(
+        orderItemInputs.map((item) => ({
+          orderId: insertedOrder.id,
+          ...item,
+        })),
+      );
+
+      for (const item of orderItemInputs) {
+        await tx
+          .update(products)
+          .set({ stockQty: sql`${products.stockQty} - ${item.quantity}` })
+          .where(eq(products.id, item.productId));
+      }
+
+      if (couponIdToIncrement && pricing.couponApplied) {
+        await tx
+          .update(coupons)
+          .set({ usedCount: sql`${coupons.usedCount} + 1` })
+          .where(eq(coupons.id, couponIdToIncrement));
+      }
+
+      await tx.insert(statusHistory).values({
+        orderId: insertedOrder.id,
+        fromStatus: 'NONE',
+        toStatus: 'PENDING',
+        changedByUserId: authUser.id,
+        changedByRole: authUser.roleCode,
+        note: 'Order submitted by customer',
+      });
+
+      await tx.insert(payments).values({
+        orderId: insertedOrder.id,
+        method: paymentMethod,
+        amount: pricing.totalAmount.toFixed(2),
+        currency: currencyCode,
+        status: paymentMethod === 'WALLET' ? 'CAPTURED' : 'PENDING',
+        verifiedAt: paymentMethod === 'WALLET' ? new Date() : null,
+      });
+
+      await tx.insert(commissions).values({
+        orderId: insertedOrder.id,
+        merchantId: merchant.id,
+        grossAmount: pricing.subtotal.toFixed(2),
+        rateBps: merchant.commissionRateBps,
+        commissionAmount: pricing.commissionAmount.toFixed(2),
+        netMerchantAmount: pricing.merchantNetAmount.toFixed(2),
+      });
+
+      if (merchant.ownerUserId) {
+        await tx.insert(notifications).values({
+          userId: merchant.ownerUserId,
+          titleAr: `طلب جديد ${orderNumber}`,
+          titleEn: `New Order ${orderNumber}`,
+          bodyAr: `لديك طلب جديد بقيمة ${pricing.totalAmount.toFixed(0)} ${symAr} بانتظار المراجعة.`,
+          bodyEn: `New order worth ${pricing.totalAmount.toFixed(0)} ${currencyCode} awaiting acceptance.`,
+          type: 'ORDER',
+        });
+      }
+
+      return insertedOrder;
+    });
+
+    wsHub.broadcast(
+      'order:created',
+      {
+        orderId: createdOrder.id,
+        orderNumber: createdOrder.orderNumber,
+        storeId: store.id,
+        merchantId: merchant.id,
+        status: createdOrder.status,
+        totalAmount: createdOrder.totalAmount,
+      },
+      { storeId: store.id, userIds: [authUser.id] },
+    );
+
+    res.status(201).json({ order: createdOrder, pricing });
+  });
+
+  router.post('/customer/orders/:id/reorder', requireAuth, async (req: AuthRequest, res) => {
+    const orderId = parsePositiveId(req.params.id);
+    if (!orderId) {
+      res.status(400).json({ error: 'Invalid order ID' });
+      return;
+    }
+    const customer = await ensureCustomerRow(req.authUser!);
+    const [order] = await db
+      .select()
+      .from(orders)
+      .where(and(eq(orders.id, orderId), eq(orders.customerId, customer.id)))
+      .limit(1);
+
+    if (!order || !order.storeId) {
+      res.status(404).json({ error: 'Order not found' });
+      return;
+    }
+
+    const [store] = await db.select().from(stores).where(eq(stores.id, order.storeId)).limit(1);
+    const prevItems = await db.select().from(orderItems).where(eq(orderItems.orderId, order.id));
+    const currentProducts = await db
+      .select()
+      .from(products)
+      .where(eq(products.storeId, order.storeId));
+
+    const cartItems = prevItems
+      .map((pi) => {
+        const prod = currentProducts.find((p) => p.id === pi.productId && p.isAvailable && p.stockQty > 0);
+        if (!prod) return null;
+        return {
+          product: prod,
+          quantity: Math.min(pi.quantity, prod.stockQty),
+          selectedOptionIds: (pi.customizationsJson ?? []).map((o) => o.id),
+        };
+      })
+      .filter(Boolean);
+
+    res.json({ store, cartItems });
+  });
+
+  router.post('/customer/orders/:id/cancel', requireAuth, async (req: AuthRequest, res) => {
+    const orderId = parsePositiveId(req.params.id);
+    if (!orderId) {
+      res.status(400).json({ error: 'Invalid order ID' });
+      return;
+    }
+    const authUser = req.authUser!;
+    const customer = await ensureCustomerRow(authUser);
+    const [order] = await db
+      .select()
+      .from(orders)
+      .where(and(eq(orders.id, orderId), eq(orders.customerId, customer.id)))
+      .limit(1);
+
+    if (!order) {
+      res.status(404).json({ error: 'Order not found' });
+      return;
+    }
+
+    const check = validateOrderTransition(order.status as OrderStatus, 'CANCELLED', 'CUSTOMER');
+    if (!check.valid) {
+      res.status(400).json({ error: check.messageEn, errorAr: check.messageAr });
+      return;
+    }
+
+    const [updated] = await db.transaction(async (tx) => {
+      const nextPaymentStatus =
+        order.paymentMethod === 'WALLET' && order.paymentStatus === 'PAID'
+          ? 'REFUNDED'
+          : order.paymentStatus;
+
+      const resOrder = await tx
+        .update(orders)
+        .set({ status: 'CANCELLED', paymentStatus: nextPaymentStatus, updatedAt: new Date() })
+        .where(eq(orders.id, order.id))
+        .returning();
+
+      const cancelledItems = await tx.select().from(orderItems).where(eq(orderItems.orderId, order.id));
+      for (const item of cancelledItems) {
+        if (item.productId) {
+          await tx
+            .update(products)
+            .set({ stockQty: sql`${products.stockQty} + ${item.quantity}` })
+            .where(eq(products.id, item.productId));
+        }
+      }
+
+      if (order.paymentMethod === 'WALLET' && order.paymentStatus === 'PAID') {
+        const custWallet = await ensureWalletForUser(authUser.id, order.currencyCode);
+        const refundAmt = Number(order.totalAmount || 0);
+        if (refundAmt > 0) {
+          const [freshWallet] = await tx.select().from(wallets).where(eq(wallets.id, custWallet.id)).limit(1);
+          const curBal = Number(freshWallet?.balance ?? custWallet.balance);
+          await tx
+            .update(wallets)
+            .set({ balance: (curBal + refundAmt).toFixed(2), updatedAt: new Date() })
+            .where(eq(wallets.id, custWallet.id));
+
+          await tx.insert(walletTransactions).values({
+            walletId: custWallet.id,
+            type: 'CREDIT',
+            amount: refundAmt.toFixed(2),
+            referenceType: 'ORDER_CANCEL_REFUND',
+            referenceId: order.orderNumber,
+            note: `استرداد تلقائي لرصيد المحفظة عند إلغاء الطلب ${order.orderNumber}`,
+          });
+        }
+        await tx.update(payments).set({ status: 'REFUNDED' }).where(eq(payments.orderId, order.id));
+      }
+
+      await tx.insert(statusHistory).values({
+        orderId: order.id,
+        fromStatus: order.status,
+        toStatus: 'CANCELLED',
+        changedByUserId: authUser.id,
+        changedByRole: 'CUSTOMER',
+        note: 'Cancelled by customer',
+      });
+
+      return resOrder;
+    });
+
+    wsHub.broadcast(
+      'order:status_changed',
+      {
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        storeId: order.storeId,
+        status: 'CANCELLED',
+      },
+      { storeId: order.storeId, userIds: [authUser.id] },
+    );
+
+    res.json({ order: updated });
+  });
+
+  router.post('/customer/orders/:id/review', requireAuth, async (req: AuthRequest, res) => {
+    const orderId = parsePositiveId(req.params.id);
+    if (!orderId) {
+      res.status(400).json({ error: 'Invalid order ID' });
+      return;
+    }
+    const customer = await ensureCustomerRow(req.authUser!);
+    const [order] = await db
+      .select()
+      .from(orders)
+      .where(and(eq(orders.id, orderId), eq(orders.customerId, customer.id)))
+      .limit(1);
+
+    if (!order || order.status !== 'DELIVERED') {
+      res.status(400).json({ error: 'Only delivered orders can be reviewed', errorAr: 'يمكن تقييم الطلبات المكتملة فقط' });
+      return;
+    }
+
+    const body = req.body as { merchantRating?: number; courierRating?: number; comment?: string };
+    const mRating = Math.min(5, Math.max(1, Math.round(Number(body.merchantRating) || 5)));
+    const dRating = Math.min(5, Math.max(1, Math.round(Number(body.courierRating) || 5)));
+
+    const [existing] = await db.select().from(reviews).where(eq(reviews.orderId, order.id)).limit(1);
+    if (existing) {
+      res.status(409).json({ error: 'Order already reviewed', errorAr: 'تم تقييم هذا الطلب مسبقاً' });
+      return;
+    }
+
+    const [created] = await db
+      .insert(reviews)
+      .values({
+        orderId: order.id,
+        customerId: customer.id,
+        merchantId: order.merchantId,
+        storeId: order.storeId,
+        driverId: order.driverId,
+        merchantRating: mRating,
+        courierRating: dRating,
+        comment: String(body.comment || '').trim(),
+      })
+      .returning();
+
+    if (order.storeId) {
+      const storeAvgRows = await db
+        .select({ avg: sql<string>`round(avg(merchant_rating), 2)::text` })
+        .from(reviews)
+        .where(eq(reviews.storeId, order.storeId));
+      if (storeAvgRows[0]?.avg) {
+        await db.update(stores).set({ ratingAvg: storeAvgRows[0].avg }).where(eq(stores.id, order.storeId));
+      }
+    }
+
+    if (order.driverId) {
+      const drvAvgRows = await db
+        .select({ avg: sql<string>`round(avg(courier_rating), 2)::text` })
+        .from(reviews)
+        .where(eq(reviews.driverId, order.driverId));
+      if (drvAvgRows[0]?.avg) {
+        await db.update(drivers).set({ ratingAvg: drvAvgRows[0].avg }).where(eq(drivers.id, order.driverId));
+      }
+    }
+
+    res.status(201).json({ review: created });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 5. NOTIFICATIONS & SUPPORT (Shared Authenticated)
+  // ---------------------------------------------------------------------------
+  router.get('/notifications', requireAuth, async (req: AuthRequest, res) => {
+    const list = await db
+      .select()
+      .from(notifications)
+      .where(eq(notifications.userId, req.authUser!.id))
+      .orderBy(desc(notifications.createdAt))
+      .limit(50);
+    res.json({ notifications: list });
+  });
+
+  router.post('/notifications/:id/read', requireAuth, async (req: AuthRequest, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid notification ID' });
+      return;
+    }
+    await db
+      .update(notifications)
+      .set({ isRead: true })
+      .where(and(eq(notifications.id, id), eq(notifications.userId, req.authUser!.id)));
+    res.json({ ok: true });
+  });
+
+  router.get('/support/tickets', requireAuth, async (req: AuthRequest, res) => {
+    const list = await db
+      .select()
+      .from(supportTickets)
+      .where(eq(supportTickets.userId, req.authUser!.id))
+      .orderBy(desc(supportTickets.createdAt));
+    res.json({ tickets: list });
+  });
+
+  router.post('/support/tickets', requireAuth, async (req: AuthRequest, res) => {
+    const authUser = req.authUser!;
+    const body = req.body as { subject?: string; message?: string; orderId?: number; priority?: string };
+    if (!body.subject?.trim() || !body.message?.trim()) {
+      res.status(400).json({ error: 'Subject and message are required', errorAr: 'الموضوع والرسالة مطلوبان' });
+      return;
+    }
+    const [ticket] = await db
+      .insert(supportTickets)
+      .values({
+        userId: authUser.id,
+        contactName: authUser.fullName,
+        contactEmail: authUser.email,
+        orderId: body.orderId ? Number(body.orderId) : null,
+        subject: body.subject.trim(),
+        message: body.message.trim(),
+        priority: body.priority === 'HIGH' ? 'HIGH' : 'NORMAL',
+        status: 'OPEN',
+      })
+      .returning();
+    res.status(201).json({ ticket });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 6. MERCHANT PORTAL ROUTES (Strict Tenant Isolation)
+  // ---------------------------------------------------------------------------
+  router.get(
+    '/merchant/my-store',
+    requireAuth,
+    requireRole('MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const requestedStoreId = req.query.storeId ? Number(req.query.storeId) : null;
+      const scope = await resolveMerchantScope(req.authUser!, requestedStoreId);
+      if (scope.forbidden) {
+        res.status(403).json({ error: 'Forbidden: Store belongs to another merchant', errorAr: 'محظور: هذا المتجر لا يتبع حسابك' });
+        return;
+      }
+
+      if (!scope.store || !scope.merchant) {
+        res.json({ merchant: scope.merchant, store: null, stores: [], categories: [], products: [], coupons: [], staff: [], stats: null });
+        return;
+      }
+
+      const [storeCategories, storeProducts, storeCoupons, staffRows, storeOrders] = await Promise.all([
+        db.select().from(categories).where(eq(categories.storeId, scope.store.id)).orderBy(categories.sortOrder, categories.id),
+        db.select().from(products).where(eq(products.storeId, scope.store.id)).orderBy(products.id),
+        db.select().from(coupons).where(eq(coupons.storeId, scope.store.id)).orderBy(desc(coupons.id)),
+        db
+          .select({
+            staff: storeStaff,
+            fullName: users.fullName,
+            email: users.email,
+          })
+          .from(storeStaff)
+          .innerJoin(users, eq(storeStaff.userId, users.id))
+          .where(eq(storeStaff.storeId, scope.store.id)),
+        db.select().from(orders).where(eq(orders.storeId, scope.store.id)),
+      ]);
+
+      const delivered = storeOrders.filter((o) => o.status === 'DELIVERED');
+      const grossSales = delivered.reduce((s, o) => s + Number(o.subtotal), 0);
+      const totalCommission = delivered.reduce((s, o) => s + Number(o.commissionAmount), 0);
+      const netEarnings = delivered.reduce((s, o) => s + Number(o.merchantNetAmount), 0);
+
+      res.json({
+        merchant: scope.merchant,
+        store: scope.store,
+        stores: scope.stores,
+        categories: storeCategories,
+        products: storeProducts,
+        coupons: storeCoupons,
+        staff: staffRows.map((r) => ({ ...r.staff, fullName: r.fullName, email: r.email })),
+        stats: {
+          totalOrders: storeOrders.length,
+          pendingOrders: storeOrders.filter((o) => o.status === 'PENDING').length,
+          activeOrders: storeOrders.filter((o) => !['DELIVERED', 'CANCELLED', 'REJECTED'].includes(o.status)).length,
+          deliveredOrders: delivered.length,
+          grossSales: Number(grossSales.toFixed(2)),
+          totalCommission: Number(totalCommission.toFixed(2)),
+          netEarnings: Number(netEarnings.toFixed(2)),
+        },
+      });
+    },
+  );
+
+  router.post(
+    '/merchant/stores',
+    requireAuth,
+    requireRole('MERCHANT', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const authUser = req.authUser!;
+      const body = req.body as {
+        nameAr?: string;
+        nameEn?: string;
+        type?: string;
+        descriptionAr?: string;
+        descriptionEn?: string;
+        addressText?: string;
+        city?: string;
+        lat?: number;
+        lng?: number;
+        workingHours?: string;
+        deliveryRadiusKm?: number;
+        deliveryFee?: number;
+        minOrderAmount?: number;
+        prepTimeMins?: number;
+        zoneId?: number;
+        imageUrl?: string;
+      };
+
+      if (!body.nameAr?.trim() || !body.addressText?.trim()) {
+        res.status(400).json({ error: 'Store Arabic name and address are required', errorAr: 'اسم المتجر والعنوان مطلوبان' });
+        return;
+      }
+
+      const [existingMerchant] = await db
+        .select()
+        .from(merchants)
+        .where(eq(merchants.ownerUserId, authUser.id))
+        .limit(1);
+
+      const sNameAr = body.nameAr.trim();
+      const sNameEn = (body.nameEn || sNameAr).trim();
+      const sType = ['restaurant', 'grocery', 'pharmacy', 'retail'].includes(String(body.type))
+        ? String(body.type)
+        : 'restaurant';
+      const slug = slugify(sNameEn);
+      const [defaultZone] = await db.select().from(deliveryZones).limit(1);
+      const defaults = await getPlatformDeliveryDefaults();
+
+      const result = await db.transaction(async (tx) => {
+        let merchant = existingMerchant;
+        if (!merchant) {
+          [merchant] = await tx
+            .insert(merchants)
+            .values({
+              ownerUserId: authUser.id,
+              nameAr: sNameAr,
+              nameEn: sNameEn,
+              businessNameAr: sNameAr,
+              businessNameEn: sNameEn,
+              slug,
+              type: sType,
+              descriptionAr: String(body.descriptionAr || '').trim(),
+              descriptionEn: String(body.descriptionEn || '').trim(),
+              imageUrl: String(body.imageUrl || ''),
+              verificationStatus: 'PENDING',
+              commissionRateBps: defaults.defaultCommissionBps,
+              isOpen: true,
+            })
+            .returning();
+        }
+
+        const [createdStore] = await tx
+          .insert(stores)
+          .values({
+            merchantId: merchant.id,
+            zoneId: body.zoneId ?? defaultZone?.id ?? null,
+            nameAr: sNameAr,
+            nameEn: sNameEn,
+            slug,
+            type: sType,
+            descriptionAr: String(body.descriptionAr || '').trim(),
+            descriptionEn: String(body.descriptionEn || '').trim(),
+            imageUrl: String(body.imageUrl || ''),
+            addressText: body.addressText!.trim(),
+            country: defaults.countryNameAr,
+            city: String(body.city || defaults.defaultCity).trim(),
+            currencyCode: defaults.currencyCode,
+            lat: Number.isFinite(Number(body.lat)) ? Number(body.lat) : defaults.defaultLat,
+            lng: Number.isFinite(Number(body.lng)) ? Number(body.lng) : defaults.defaultLng,
+            workingHours: String(body.workingHours || '08:00 - 23:59').trim(),
+            deliveryRadiusKm: Number(body.deliveryRadiusKm) || 18,
+            deliveryFee: (Number(body.deliveryFee) || defaults.baseDeliveryFee).toFixed(2),
+            minOrderAmount: (Number(body.minOrderAmount) || (defaults.currencyCode === 'YER' ? 1500 : 15)).toFixed(2),
+            prepTimeMins: Number(body.prepTimeMins) || 20,
+            isOpen: true,
+          })
+          .returning();
+
+        return { merchant, store: createdStore };
+      });
+
+      wsHub.broadcast('catalog:updated', { storeId: result.store.id }, { publicEvent: true });
+      res.status(201).json(result);
+    },
+  );
+
+  router.patch(
+    '/merchant/store',
+    requireAuth,
+    requireRole('MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const body = req.body as {
+        storeId?: number;
+        nameAr?: string;
+        nameEn?: string;
+        descriptionAr?: string;
+        descriptionEn?: string;
+        addressText?: string;
+        city?: string;
+        district?: string;
+        lat?: number;
+        lng?: number;
+        workingHours?: string;
+        holidayDatesJson?: string[];
+        isTemporarilyClosed?: boolean;
+        closureReason?: string;
+        acceptedPaymentMethodsJson?: string[];
+        imageUrl?: string;
+        logoUrl?: string;
+        deliveryRadiusKm?: number;
+        deliveryFee?: number;
+        minOrderAmount?: number;
+        prepTimeMins?: number;
+        isOpen?: boolean;
+        zoneId?: number;
+      };
+
+      const scope = await resolveMerchantScope(req.authUser!, body.storeId ?? null);
+      if (scope.forbidden) {
+        res.status(403).json({ error: 'Forbidden: Store belongs to another merchant' });
+        return;
+      }
+      if (!scope.store) {
+        res.status(404).json({ error: 'Store not found' });
+        return;
+      }
+
+      const updates: Partial<typeof stores.$inferInsert> = {};
+      if (body.nameAr?.trim()) updates.nameAr = body.nameAr.trim();
+      if (body.nameEn?.trim()) updates.nameEn = body.nameEn.trim();
+      if (typeof body.descriptionAr === 'string') updates.descriptionAr = body.descriptionAr.trim();
+      if (typeof body.descriptionEn === 'string') updates.descriptionEn = body.descriptionEn.trim();
+      if (body.addressText?.trim()) updates.addressText = body.addressText.trim();
+      if (body.city?.trim()) updates.city = body.city.trim();
+      if (typeof body.district === 'string') updates.district = body.district.trim();
+      if (Number.isFinite(Number(body.lat))) updates.lat = Number(body.lat);
+      if (Number.isFinite(Number(body.lng))) updates.lng = Number(body.lng);
+      if (body.workingHours?.trim()) updates.workingHours = body.workingHours.trim();
+      if (Array.isArray(body.holidayDatesJson)) updates.holidayDatesJson = body.holidayDatesJson.map(String);
+      if (typeof body.isTemporarilyClosed === 'boolean') updates.isTemporarilyClosed = body.isTemporarilyClosed;
+      if (typeof body.closureReason === 'string') updates.closureReason = body.closureReason.trim();
+      if (Array.isArray(body.acceptedPaymentMethodsJson)) updates.acceptedPaymentMethodsJson = body.acceptedPaymentMethodsJson.map(String);
+      if (typeof body.imageUrl === 'string') updates.imageUrl = body.imageUrl.trim();
+      if (typeof body.logoUrl === 'string') updates.logoUrl = body.logoUrl.trim();
+      if (Number.isFinite(Number(body.deliveryRadiusKm))) updates.deliveryRadiusKm = Number(body.deliveryRadiusKm);
+      if (Number.isFinite(Number(body.deliveryFee))) updates.deliveryFee = Number(body.deliveryFee).toFixed(2);
+      if (Number.isFinite(Number(body.minOrderAmount))) updates.minOrderAmount = Number(body.minOrderAmount).toFixed(2);
+      if (Number.isFinite(Number(body.prepTimeMins))) updates.prepTimeMins = Math.max(5, Math.round(Number(body.prepTimeMins)));
+      if (typeof body.isOpen === 'boolean') updates.isOpen = body.isOpen;
+      if (body.zoneId) updates.zoneId = Number(body.zoneId);
+
+      const [updated] = await db
+        .update(stores)
+        .set(updates)
+        .where(eq(stores.id, scope.store.id))
+        .returning();
+
+      await db.insert(staffActivityLogs).values({
+        storeId: scope.store.id,
+        userId: req.authUser!.id,
+        action: 'STORE_SETTINGS_UPDATED',
+        detailsJson: updates as Record<string, unknown>,
+      });
+
+      wsHub.broadcast('catalog:updated', { storeId: updated.id }, { publicEvent: true });
+      res.json({ store: updated });
+    },
+  );
+
+  router.post(
+    '/merchant/categories',
+    requireAuth,
+    requireRole('MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const body = req.body as { storeId?: number; nameAr?: string; nameEn?: string; sortOrder?: number };
+      const scope = await resolveMerchantScope(req.authUser!, body.storeId ?? null);
+      if (scope.forbidden) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+      if (!scope.store || !body.nameAr?.trim()) {
+        res.status(400).json({ error: 'Valid store and category name required' });
+        return;
+      }
+      const [created] = await db
+        .insert(categories)
+        .values({
+          merchantId: scope.store.merchantId,
+          storeId: scope.store.id,
+          nameAr: body.nameAr.trim(),
+          nameEn: (body.nameEn || body.nameAr).trim(),
+          slug: slugify(body.nameEn || body.nameAr),
+          sortOrder: Number(body.sortOrder) || 0,
+        })
+        .returning();
+      res.status(201).json({ category: created });
+    },
+  );
+
+  router.post(
+    '/merchant/products',
+    requireAuth,
+    requireRole('MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const body = req.body as {
+        storeId?: number;
+        categoryId?: number;
+        nameAr?: string;
+        nameEn?: string;
+        descriptionAr?: string;
+        descriptionEn?: string;
+        ingredientsAr?: string;
+        ingredientsEn?: string;
+        allergens?: string;
+        price?: number;
+        compareAtPrice?: number | null;
+        optionsJson?: Array<{ id: string; nameAr: string; nameEn: string; priceDelta: number; groupAr?: string; groupEn?: string; required?: boolean }>;
+        availableFrom?: string;
+        availableTo?: string;
+        sortOrder?: number;
+        stockQty?: number;
+        imageUrl?: string;
+        isAvailable?: boolean;
+      };
+
+      const scope = await resolveMerchantScope(req.authUser!, body.storeId ?? null);
+      if (scope.forbidden) {
+        res.status(403).json({ error: 'Forbidden: Cannot add products to another store' });
+        return;
+      }
+      if (!scope.store || !body.nameAr?.trim() || !(Number(body.price) > 0)) {
+        res.status(400).json({ error: 'Store, product name, and positive price are required', errorAr: 'اسم المنتج والسعر الموجب مطلوبان' });
+        return;
+      }
+
+      let targetCategoryId = body.categoryId ? Number(body.categoryId) : 0;
+      if (!targetCategoryId) {
+        const [firstCat] = await db
+          .select()
+          .from(categories)
+          .where(eq(categories.storeId, scope.store.id))
+          .limit(1);
+        if (firstCat) {
+          targetCategoryId = firstCat.id;
+        } else {
+          const [autoCat] = await db
+            .insert(categories)
+            .values({
+              merchantId: scope.store.merchantId,
+              storeId: scope.store.id,
+              nameAr: 'القائمة الرئيسية',
+              nameEn: 'Main Menu',
+              slug: slugify('main-menu'),
+              sortOrder: 1,
+            })
+            .returning();
+          targetCategoryId = autoCat.id;
+        }
+      }
+
+      const [created] = await db
+        .insert(products)
+        .values({
+          merchantId: scope.store.merchantId,
+          storeId: scope.store.id,
+          categoryId: targetCategoryId,
+          nameAr: body.nameAr.trim(),
+          nameEn: (body.nameEn || body.nameAr).trim(),
+          descriptionAr: String(body.descriptionAr || '').trim(),
+          descriptionEn: String(body.descriptionEn || '').trim(),
+          ingredientsAr: String(body.ingredientsAr || '').trim(),
+          ingredientsEn: String(body.ingredientsEn || '').trim(),
+          allergens: String(body.allergens || '').trim(),
+          price: Number(body.price).toFixed(2),
+          compareAtPrice: Number(body.compareAtPrice) > 0 ? Number(body.compareAtPrice).toFixed(2) : null,
+          optionsJson: Array.isArray(body.optionsJson) ? body.optionsJson : [],
+          availableFrom: String(body.availableFrom || '').trim(),
+          availableTo: String(body.availableTo || '').trim(),
+          sortOrder: Number(body.sortOrder) || 0,
+          stockQty: Math.max(0, Math.round(Number(body.stockQty ?? 50))),
+          imageUrl: String(body.imageUrl || scope.store.imageUrl || ''),
+          isAvailable: body.isAvailable !== false,
+        })
+        .returning();
+
+      await db.insert(staffActivityLogs).values({
+        storeId: scope.store.id,
+        userId: req.authUser!.id,
+        action: 'PRODUCT_CREATED',
+        detailsJson: { productId: created.id, nameAr: created.nameAr },
+      });
+
+      wsHub.broadcast('catalog:updated', { storeId: scope.store.id, productId: created.id }, { publicEvent: true });
+      res.status(201).json({ product: created });
+    },
+  );
+
+  router.patch(
+    '/merchant/products/:id',
+    requireAuth,
+    requireRole('MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const productId = parsePositiveId(req.params.id);
+      if (!productId) {
+        res.status(400).json({ error: 'Invalid product ID' });
+        return;
+      }
+
+      const [existing] = await db.select().from(products).where(eq(products.id, productId)).limit(1);
+      if (!existing) {
+        res.status(404).json({ error: 'Product not found' });
+        return;
+      }
+
+      const scope = await resolveMerchantScope(req.authUser!, existing.storeId);
+      if (scope.forbidden) {
+        res.status(403).json({ error: 'Forbidden: Product belongs to another merchant' });
+        return;
+      }
+
+      const body = req.body as {
+        nameAr?: string;
+        nameEn?: string;
+        descriptionAr?: string;
+        descriptionEn?: string;
+        ingredientsAr?: string;
+        ingredientsEn?: string;
+        allergens?: string;
+        price?: number;
+        compareAtPrice?: number | null;
+        optionsJson?: Array<{ id: string; nameAr: string; nameEn: string; priceDelta: number; groupAr?: string; groupEn?: string; required?: boolean }>;
+        imageUrl?: string;
+        sortOrder?: number;
+        stockQty?: number;
+        isAvailable?: boolean;
+      };
+
+      const updates: Partial<typeof products.$inferInsert> = {};
+      if (body.nameAr?.trim()) updates.nameAr = body.nameAr.trim();
+      if (body.nameEn?.trim()) updates.nameEn = body.nameEn.trim();
+      if (typeof body.descriptionAr === 'string') updates.descriptionAr = body.descriptionAr.trim();
+      if (typeof body.descriptionEn === 'string') updates.descriptionEn = body.descriptionEn.trim();
+      if (typeof body.ingredientsAr === 'string') updates.ingredientsAr = body.ingredientsAr.trim();
+      if (typeof body.ingredientsEn === 'string') updates.ingredientsEn = body.ingredientsEn.trim();
+      if (typeof body.allergens === 'string') updates.allergens = body.allergens.trim();
+      if (Number(body.price) > 0) updates.price = Number(body.price).toFixed(2);
+      if (body.compareAtPrice !== undefined) {
+        updates.compareAtPrice = Number(body.compareAtPrice) > 0 ? Number(body.compareAtPrice).toFixed(2) : null;
+      }
+      if (Array.isArray(body.optionsJson)) updates.optionsJson = body.optionsJson;
+      if (typeof body.imageUrl === 'string') updates.imageUrl = body.imageUrl.trim();
+      if (Number.isFinite(Number(body.sortOrder))) updates.sortOrder = Number(body.sortOrder);
+      if (Number.isFinite(Number(body.stockQty))) updates.stockQty = Math.max(0, Math.round(Number(body.stockQty)));
+      if (typeof body.isAvailable === 'boolean') updates.isAvailable = body.isAvailable;
+
+      const [updated] = await db.update(products).set(updates).where(eq(products.id, productId)).returning();
+      wsHub.broadcast('catalog:updated', { storeId: updated.storeId, productId: updated.id }, { publicEvent: true });
+      res.json({ product: updated });
+    },
+  );
+
+  router.delete(
+    '/merchant/products/:id',
+    requireAuth,
+    requireRole('MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const productId = parsePositiveId(req.params.id);
+      if (!productId) {
+        res.status(400).json({ error: 'Invalid product ID' });
+        return;
+      }
+      const [existing] = await db.select().from(products).where(eq(products.id, productId)).limit(1);
+      if (!existing) {
+        res.status(404).json({ error: 'Product not found' });
+        return;
+      }
+      const scope = await resolveMerchantScope(req.authUser!, existing.storeId);
+      if (scope.forbidden) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+
+      await db.delete(products).where(eq(products.id, productId));
+      wsHub.broadcast('catalog:updated', { storeId: existing.storeId }, { publicEvent: true });
+      res.json({ ok: true });
+    },
+  );
+
+  router.get(
+    '/merchant/orders',
+    requireAuth,
+    requireRole('MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const requestedStoreId = req.query.storeId ? Number(req.query.storeId) : null;
+      const scope = await resolveMerchantScope(req.authUser!, requestedStoreId);
+      if (scope.forbidden) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+      if (!scope.store) {
+        res.json({ orders: [] });
+        return;
+      }
+
+      const storeOrders = await db
+        .select()
+        .from(orders)
+        .where(eq(orders.storeId, scope.store.id))
+        .orderBy(desc(orders.createdAt));
+
+      const orderIds = storeOrders.map((o) => o.id);
+      const items = orderIds.length > 0 ? await db.select().from(orderItems).where(inArray(orderItems.orderId, orderIds)) : [];
+
+      res.json({
+        orders: storeOrders.map((o) => ({
+          ...o,
+          items: items.filter((it) => it.orderId === o.id),
+        })),
+      });
+    },
+  );
+
+  async function transitionMerchantOrder(
+    req: AuthRequest,
+    res: express.Response,
+    targetStatus: OrderStatus,
+    options: { prepMinutes?: number; rejectionReason?: string; note: string; autoDispatch?: boolean },
+  ) {
+    const orderId = parsePositiveId(req.params.id);
+    if (!orderId) {
+      res.status(400).json({ error: 'Invalid order ID' });
+      return;
+    }
+
+    const [order] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+    if (!order) {
+      res.status(404).json({ error: 'Order not found' });
+      return;
+    }
+
+    const scope = await resolveMerchantScope(req.authUser!, order.storeId);
+    if (scope.forbidden) {
+      res.status(403).json({ error: 'Forbidden: Order belongs to another store', errorAr: 'محظور: هذا الطلب لا يتبع متجرك' });
+      return;
+    }
+
+    const check = validateOrderTransition(order.status as OrderStatus, targetStatus, req.authUser!.roleCode);
+    if (!check.valid) {
+      res.status(400).json({ error: check.messageEn, errorAr: check.messageAr });
+      return;
+    }
+
+    const [updated] = await db.transaction(async (tx) => {
+      const shouldRefundWallet =
+        targetStatus === 'REJECTED' &&
+        order.paymentMethod === 'WALLET' &&
+        order.paymentStatus === 'PAID';
+
+      const patch: Partial<typeof orders.$inferInsert> = {
+        status: targetStatus,
+        paymentStatus: shouldRefundWallet ? 'REFUNDED' : order.paymentStatus,
+        updatedAt: new Date(),
+      };
+      if (options.prepMinutes) patch.prepMinutes = options.prepMinutes;
+      if (options.rejectionReason) patch.rejectionReason = options.rejectionReason;
+
+      const updatedRows = await tx.update(orders).set(patch).where(eq(orders.id, order.id)).returning();
+
+      if (targetStatus === 'REJECTED' && !['REJECTED', 'CANCELLED', 'DELIVERED'].includes(order.status)) {
+        const rejItems = await tx.select().from(orderItems).where(eq(orderItems.orderId, order.id));
+        for (const item of rejItems) {
+          if (item.productId) {
+            await tx
+              .update(products)
+              .set({ stockQty: sql`${products.stockQty} + ${item.quantity}` })
+              .where(eq(products.id, item.productId));
+          }
+        }
+      }
+
+      const [cust] = await tx.select().from(customers).where(eq(customers.id, order.customerId)).limit(1);
+      if (shouldRefundWallet && cust?.userId) {
+        const custWallet = await ensureWalletForUser(cust.userId, order.currencyCode);
+        const refundAmt = Number(order.totalAmount || 0);
+        if (refundAmt > 0) {
+          const [freshWallet] = await tx.select().from(wallets).where(eq(wallets.id, custWallet.id)).limit(1);
+          const curBal = Number(freshWallet?.balance ?? custWallet.balance);
+          await tx
+            .update(wallets)
+            .set({ balance: (curBal + refundAmt).toFixed(2), updatedAt: new Date() })
+            .where(eq(wallets.id, custWallet.id));
+
+          await tx.insert(walletTransactions).values({
+            walletId: custWallet.id,
+            type: 'CREDIT',
+            amount: refundAmt.toFixed(2),
+            referenceType: 'ORDER_REJECT_REFUND',
+            referenceId: order.orderNumber,
+            note: `استرداد تلقائي لرصيد المحفظة عند رفض الطلب ${order.orderNumber}`,
+          });
+        }
+        await tx.update(payments).set({ status: 'REFUNDED' }).where(eq(payments.orderId, order.id));
+      }
+
+      await tx.insert(statusHistory).values({
+        orderId: order.id,
+        fromStatus: order.status,
+        toStatus: targetStatus,
+        changedByUserId: req.authUser!.id,
+        changedByRole: req.authUser!.roleCode,
+        note: options.note,
+      });
+
+      if (cust?.userId) {
+        await tx.insert(notifications).values({
+          userId: cust.userId,
+          titleAr: `تحديث الطلب ${order.orderNumber}`,
+          titleEn: `Order Update ${order.orderNumber}`,
+          bodyAr: options.note,
+          bodyEn: options.note,
+          type: 'ORDER',
+        });
+      }
+
+      return updatedRows;
+    });
+
+    let dispatchOffer = null;
+    if (options.autoDispatch) {
+      dispatchOffer = await dispatchOrderToNextDriver(order.id);
+    }
+
+    const [custUserRow] = await db.select({ userId: customers.userId }).from(customers).where(eq(customers.id, order.customerId)).limit(1);
+    wsHub.broadcast(
+      'order:status_changed',
+      {
+        orderId: updated.id,
+        orderNumber: updated.orderNumber,
+        storeId: updated.storeId,
+        status: updated.status,
+      },
+      { storeId: updated.storeId, userIds: custUserRow?.userId ? [custUserRow.userId] : [] },
+    );
+
+    res.json({ order: updated, dispatchOffer });
+  }
+
+  router.post(
+    '/merchant/orders/:id/accept',
+    requireAuth,
+    requireRole('MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const prepMinutes = Math.max(5, Math.min(120, Math.round(Number((req.body as { prepMinutes?: number })?.prepMinutes) || 20)));
+      await transitionMerchantOrder(req, res, 'ACCEPTED', {
+        prepMinutes,
+        note: `تم قبول الطلب ووقت التحضير المقدر ${prepMinutes} دقيقة`,
+      });
+    },
+  );
+
+  router.post(
+    '/merchant/orders/:id/reject',
+    requireAuth,
+    requireRole('MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const reason = String((req.body as { reason?: string })?.reason || 'اعتذر المتجر عن تنفيذ الطلب حالياً').trim();
+      await transitionMerchantOrder(req, res, 'REJECTED', {
+        rejectionReason: reason,
+        note: `تم رفض الطلب: ${reason}`,
+      });
+    },
+  );
+
+  router.post(
+    '/merchant/orders/:id/preparing',
+    requireAuth,
+    requireRole('MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      await transitionMerchantOrder(req, res, 'PREPARING', {
+        note: 'بدأ المتجر في تحضير طلبك',
+      });
+    },
+  );
+
+  router.post(
+    '/merchant/orders/:id/ready',
+    requireAuth,
+    requireRole('MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      await transitionMerchantOrder(req, res, 'READY_FOR_PICKUP', {
+        note: 'الطلب جاهز وتم إرسال إشعار لأقرب مندوب متاح',
+        autoDispatch: true,
+      });
+    },
+  );
+
+  router.get(
+    '/merchant/coupons',
+    requireAuth,
+    requireRole('MERCHANT', 'MERCHANT_STAFF', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const scope = await resolveMerchantScope(req.authUser!, req.query.storeId ? Number(req.query.storeId) : null);
+      if (scope.forbidden) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+      if (!scope.store) {
+        res.json({ coupons: [] });
+        return;
+      }
+      const list = await db.select().from(coupons).where(eq(coupons.storeId, scope.store.id)).orderBy(desc(coupons.id));
+      res.json({ coupons: list });
+    },
+  );
+
+  router.post(
+    '/merchant/coupons',
+    requireAuth,
+    requireRole('MERCHANT', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const body = req.body as {
+        storeId?: number;
+        code?: string;
+        discountType?: string;
+        discountValue?: number;
+        minOrderAmount?: number;
+        maxDiscount?: number;
+        usageLimit?: number;
+        expiresAt?: string;
+      };
+      const scope = await resolveMerchantScope(req.authUser!, body.storeId ?? null);
+      if (scope.forbidden) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+      if (!scope.store || !body.code?.trim() || !(Number(body.discountValue) > 0)) {
+        res.status(400).json({ error: 'Valid code and discount value required' });
+        return;
+      }
+
+      const defaults = await getPlatformDeliveryDefaults();
+      const defaultMaxDiscount = defaults.currencyCode === 'YER' ? 5000 : 50;
+
+      const [created] = await db
+        .insert(coupons)
+        .values({
+          storeId: scope.store.id,
+          code: body.code.trim().toUpperCase(),
+          discountType: body.discountType === 'FIXED' ? 'FIXED' : 'PERCENT',
+          discountValue: Number(body.discountValue).toFixed(2),
+          minOrderAmount: (Number(body.minOrderAmount) || 0).toFixed(2),
+          maxDiscount: (Number(body.maxDiscount) || defaultMaxDiscount).toFixed(2),
+          usageLimit: Math.max(1, Number(body.usageLimit) || 100),
+          expiresAt: body.expiresAt ? new Date(body.expiresAt) : new Date(Date.now() + 90 * 86400000),
+          isActive: true,
+        })
+        .returning();
+      res.status(201).json({ coupon: created });
+    },
+  );
+
+  router.post(
+    '/merchant/staff',
+    requireAuth,
+    requireRole('MERCHANT', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const body = req.body as { storeId?: number; email?: string; fullName?: string; password?: string; staffRole?: string };
+      const scope = await resolveMerchantScope(req.authUser!, body.storeId ?? null);
+      if (scope.forbidden) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+      if (!scope.store || !body.email?.trim() || !body.fullName?.trim() || !body.password || body.password.length < 6) {
+        res.status(400).json({ error: 'Email, full name, and password (min 6 chars) are required' });
+        return;
+      }
+
+      const [staffRoleRow] = await db.select().from(roles).where(eq(roles.code, 'MERCHANT_STAFF')).limit(1);
+      const email = body.email.trim().toLowerCase();
+      const [existingUser] = await db.select().from(users).where(eq(users.email, email)).limit(1);
+      if (existingUser) {
+        res.status(409).json({ error: 'Email already in use' });
+        return;
+      }
+
+      const pwHash = await hashPassword(body.password);
+      const [newUser] = await db
+        .insert(users)
+        .values({
+          email,
+          passwordHash: pwHash,
+          fullName: body.fullName.trim(),
+          roleId: staffRoleRow.id,
+          preferredLang: 'ar',
+          isActive: true,
+        })
+        .returning();
+
+      const [member] = await db
+        .insert(storeStaff)
+        .values({
+          storeId: scope.store.id,
+          userId: newUser.id,
+          staffRole: String(body.staffRole || 'CASHIER').toUpperCase(),
+          permissionsJson: ['orders.manage'],
+          isActive: true,
+        })
+        .returning();
+
+      res.status(201).json({ staff: { ...member, fullName: newUser.fullName, email: newUser.email } });
+    },
+  );
+
+  // ---------------------------------------------------------------------------
+  // 7. DRIVER APP ROUTES (MAWASIL DRIVER)
+  // ---------------------------------------------------------------------------
+  async function getOrRequireDriver(req: AuthRequest, res: express.Response) {
+    const [drv] = await db
+      .select()
+      .from(drivers)
+      .where(eq(drivers.userId, req.authUser!.id))
+      .limit(1);
+    if (!drv) {
+      res.status(404).json({ error: 'Driver profile not found', errorAr: 'ملف المندوب غير موجود' });
+      return null;
+    }
+    return drv;
+  }
+
+  router.get(
+    '/driver/profile',
+    requireAuth,
+    requireRole('DRIVER', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const drv = await getOrRequireDriver(req, res);
+      if (!drv) return;
+
+      const activeOrders = await db
+        .select()
+        .from(orders)
+        .where(and(eq(orders.driverId, drv.id), inArray(orders.status, ['COURIER_ASSIGNED', 'PICKED_UP', 'ON_THE_WAY'])))
+        .orderBy(desc(orders.updatedAt));
+
+      const historyOrders = await db
+        .select()
+        .from(orders)
+        .where(and(eq(orders.driverId, drv.id), eq(orders.status, 'DELIVERED')))
+        .orderBy(desc(orders.updatedAt))
+        .limit(30);
+
+      const storeIds = [...new Set([...activeOrders, ...historyOrders].map((o) => o.storeId).filter(Boolean) as number[])];
+      const storeRows = storeIds.length > 0 ? await db.select().from(stores).where(inArray(stores.id, storeIds)) : [];
+
+      const enrich = (list: typeof activeOrders) =>
+        list.map((o) => {
+          const s = storeRows.find((st) => st.id === o.storeId);
+          return {
+            ...o,
+            store: s ? { id: s.id, nameAr: s.nameAr, nameEn: s.nameEn, addressText: s.addressText, lat: s.lat, lng: s.lng } : null,
+          };
+        });
+
+      res.json({
+        driver: drv,
+        user: req.authUser,
+        activeOrders: enrich(activeOrders),
+        historyOrders: enrich(historyOrders),
+      });
+    },
+  );
+
+  router.post(
+    '/driver/availability',
+    requireAuth,
+    requireRole('DRIVER', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const drv = await getOrRequireDriver(req, res);
+      if (!drv) return;
+      if (drv.verificationStatus !== 'APPROVED') {
+        res.status(403).json({
+          error: 'Account pending admin verification before going online',
+          errorAr: 'حسابك قيد التحقق من الإدارة ولا يمكنك استقبال الطلبات قبل الاعتماد',
+        });
+        return;
+      }
+      const isOnline = Boolean((req.body as { isOnline?: boolean })?.isOnline);
+      const [updated] = await db
+        .update(drivers)
+        .set({ isOnline })
+        .where(eq(drivers.id, drv.id))
+        .returning();
+      res.json({ driver: updated });
+    },
+  );
+
+  router.post(
+    '/driver/location',
+    requireAuth,
+    requireRole('DRIVER', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const drv = await getOrRequireDriver(req, res);
+      if (!drv) return;
+
+      const body = req.body as { lat?: number; lng?: number; heading?: number; speedKmh?: number; orderId?: number };
+      const lat = Number(body.lat);
+      const lng = Number(body.lng);
+
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+        res.status(400).json({ error: 'Valid GPS latitude and longitude are required' });
+        return;
+      }
+
+      const now = new Date();
+      const [updated] = await db
+        .update(drivers)
+        .set({ currentLat: lat, currentLng: lng, lastLocationAt: now })
+        .where(eq(drivers.id, drv.id))
+        .returning();
+
+      await db.insert(driverLocations).values({
+        driverId: drv.id,
+        orderId: body.orderId ? Number(body.orderId) : null,
+        lat,
+        lng,
+        heading: Number(body.heading) || 0,
+        speedKmh: Number(body.speedKmh) || 0,
+      });
+
+      await wsHub.broadcastDriverLocation(drv.id, {
+        driverId: drv.id,
+        orderId: body.orderId ?? null,
+        lat,
+        lng,
+        recordedAt: now.toISOString(),
+      });
+
+      res.json({ driver: updated });
+    },
+  );
+
+  // Batch GPS flush endpoint for Driver offline queue sync
+  router.post(
+    '/driver/location/batch',
+    requireAuth,
+    requireRole('DRIVER', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const drv = await getOrRequireDriver(req, res);
+      if (!drv) return;
+
+      const points = (req.body as { points?: Array<{ lat: number; lng: number; heading?: number; speedKmh?: number; orderId?: number; recordedAt?: string }> })?.points;
+      if (!Array.isArray(points) || points.length === 0) {
+        res.status(400).json({ error: 'points array is required' });
+        return;
+      }
+
+      const validPoints = points
+        .filter((p) => Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng)))
+        .slice(-50);
+
+      if (validPoints.length === 0) {
+        res.status(400).json({ error: 'No valid GPS points' });
+        return;
+      }
+
+      await db.insert(driverLocations).values(
+        validPoints.map((p) => ({
+          driverId: drv.id,
+          orderId: p.orderId ? Number(p.orderId) : null,
+          lat: Number(p.lat),
+          lng: Number(p.lng),
+          heading: Number(p.heading) || 0,
+          speedKmh: Number(p.speedKmh) || 0,
+          recordedAt: p.recordedAt ? new Date(p.recordedAt) : new Date(),
+        })),
+      );
+
+      const latest = validPoints[validPoints.length - 1];
+      const now = new Date();
+      const [updated] = await db
+        .update(drivers)
+        .set({ currentLat: Number(latest.lat), currentLng: Number(latest.lng), lastLocationAt: now })
+        .where(eq(drivers.id, drv.id))
+        .returning();
+
+      await wsHub.broadcastDriverLocation(drv.id, {
+        driverId: drv.id,
+        orderId: latest.orderId ?? null,
+        lat: Number(latest.lat),
+        lng: Number(latest.lng),
+        recordedAt: now.toISOString(),
+      });
+
+      res.json({ synced: validPoints.length, driver: updated });
+    },
+  );
+
+  router.get(
+    '/driver/offers',
+    requireAuth,
+    requireRole('DRIVER', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const drv = await getOrRequireDriver(req, res);
+      if (!drv) return;
+      if (drv.verificationStatus !== 'APPROVED') {
+        res.status(403).json({
+          error: 'Driver account is pending KYC approval',
+          errorAr: 'حساب المندوب بانتظار المراجعة والاعتماد',
+        });
+        return;
+      }
+
+      const offers = await getDriverLatestOffers(drv.id);
+      if (offers.length === 0) {
+        res.json({ offers: [] });
+        return;
+      }
+
+      const orderIds = offers.map((o) => o.orderId);
+      const offerOrders = await db.select().from(orders).where(inArray(orders.id, orderIds));
+      const storeIds = [...new Set(offerOrders.map((o) => o.storeId).filter(Boolean) as number[])];
+      const storeRows = storeIds.length > 0 ? await db.select().from(stores).where(inArray(stores.id, storeIds)) : [];
+
+      res.json({
+        offers: offers.map((of) => {
+          const order = offerOrders.find((o) => o.id === of.orderId);
+          const store = order?.storeId ? storeRows.find((s) => s.id === order.storeId) : null;
+          return {
+            ...of,
+            order,
+            store,
+          };
+        }),
+      });
+    },
+  );
+
+  router.post(
+    '/driver/offers/:id/accept',
+    requireAuth,
+    requireRole('DRIVER', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const assignmentId = parsePositiveId(req.params.id);
+      if (!assignmentId) {
+        res.status(400).json({ error: 'Invalid offer ID' });
+        return;
+      }
+      const drv = await getOrRequireDriver(req, res);
+      if (!drv) return;
+      if (drv.verificationStatus !== 'APPROVED') {
+        res.status(403).json({ error: 'Driver not verified' });
+        return;
+      }
+
+      const result = await db.transaction(async (tx) => {
+        const [offer] = await tx
+          .select()
+          .from(driverAssignments)
+          .where(and(eq(driverAssignments.id, assignmentId), eq(driverAssignments.driverId, drv.id)))
+          .limit(1);
+
+        if (!offer || offer.status !== 'OFFERED' || offer.expiresAt.getTime() < Date.now()) {
+          return { error: 'Offer is expired or no longer available', status: 409 as const };
+        }
+
+        const [order] = await tx.select().from(orders).where(eq(orders.id, offer.orderId)).limit(1);
+        if (!order || order.status !== 'READY_FOR_PICKUP' || order.driverId !== null) {
+          return { error: 'Order already claimed by another driver', status: 409 as const };
+        }
+
+        await tx
+          .update(driverAssignments)
+          .set({ status: 'ACCEPTED', respondedAt: new Date() })
+          .where(eq(driverAssignments.id, offer.id));
+
+        const [updatedOrder] = await tx
+          .update(orders)
+          .set({
+            driverId: drv.id,
+            status: 'COURIER_ASSIGNED',
+            updatedAt: new Date(),
+          })
+          .where(eq(orders.id, order.id))
+          .returning();
+
+        await tx.insert(statusHistory).values({
+          orderId: order.id,
+          fromStatus: order.status,
+          toStatus: 'COURIER_ASSIGNED',
+          changedByUserId: req.authUser!.id,
+          changedByRole: 'DRIVER',
+          note: `تم قبول مهمة التوصيل من المندوب ${req.authUser!.fullName}`,
+        });
+
+        const [cust] = await tx.select().from(customers).where(eq(customers.id, order.customerId)).limit(1);
+        if (cust?.userId) {
+          await tx.insert(notifications).values({
+            userId: cust.userId,
+            titleAr: 'تم تعيين المندوب لطلبك',
+            titleEn: 'Driver Assigned',
+            bodyAr: `المندوب ${req.authUser!.fullName} في طريقه لاستلام طلبك ${order.orderNumber}.`,
+            bodyEn: `Driver ${req.authUser!.fullName} is heading to pick up order ${order.orderNumber}.`,
+            type: 'DELIVERY',
+          });
+        }
+
+        return { order: updatedOrder };
+      });
+
+      if ('error' in result || !result.order) {
+        res.status(result.status ?? 409).json({ error: result.error ?? 'Order claim failed' });
+        return;
+      }
+
+      const [custRow] = await db.select({ userId: customers.userId }).from(customers).where(eq(customers.id, result.order.customerId)).limit(1);
+      wsHub.broadcast(
+        'order:status_changed',
+        {
+          orderId: result.order.id,
+          orderNumber: result.order.orderNumber,
+          storeId: result.order.storeId,
+          status: result.order.status,
+          driverId: drv.id,
+        },
+        {
+          storeId: result.order.storeId,
+          driverId: drv.id,
+          userIds: custRow?.userId ? [custRow.userId] : [],
+        },
+      );
+
+      res.json({ order: result.order });
+    },
+  );
+
+  router.post(
+    '/driver/offers/:id/reject',
+    requireAuth,
+    requireRole('DRIVER', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const assignmentId = parsePositiveId(req.params.id);
+      if (!assignmentId) {
+        res.status(400).json({ error: 'Invalid offer ID' });
+        return;
+      }
+      const drv = await getOrRequireDriver(req, res);
+      if (!drv) return;
+
+      const reason = String((req.body as { reason?: string })?.reason || '').trim().slice(0, 240);
+
+      const [offer] = await db
+        .select()
+        .from(driverAssignments)
+        .where(and(eq(driverAssignments.id, assignmentId), eq(driverAssignments.driverId, drv.id)))
+        .limit(1);
+
+      if (!offer || offer.status !== 'OFFERED') {
+        res.status(404).json({ error: 'Active offer not found' });
+        return;
+      }
+
+      await db
+        .update(driverAssignments)
+        .set({ status: 'REJECTED', respondedAt: new Date() })
+        .where(eq(driverAssignments.id, offer.id));
+
+      await logAudit(
+        req.authUser!.id,
+        'OFFER_REJECTED',
+        'DRIVER_ASSIGNMENT',
+        offer.id,
+        { orderId: offer.orderId, driverId: drv.id, reason: reason || 'NO_REASON' },
+        req.ip ?? '',
+      );
+
+      const nextOffer = await dispatchOrderToNextDriver(offer.orderId);
+      res.json({ ok: true, reassignedOffer: nextOffer });
+    },
+  );
+
+  router.post(
+    '/driver/orders/:id/milestone',
+    requireAuth,
+    requireRole('DRIVER', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const orderId = parsePositiveId(req.params.id);
+      if (!orderId) {
+        res.status(400).json({ error: 'Invalid order ID' });
+        return;
+      }
+      const drv = await getOrRequireDriver(req, res);
+      if (!drv) return;
+
+      const body = req.body as { milestone?: string; note?: string };
+      const milestone = String(body.milestone || '').toUpperCase();
+      if (milestone !== 'ARRIVED_AT_STORE' && milestone !== 'ARRIVED_AT_CUSTOMER') {
+        res.status(400).json({ error: 'Invalid milestone (expected ARRIVED_AT_STORE or ARRIVED_AT_CUSTOMER)' });
+        return;
+      }
+
+      const [order] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+      if (!order || order.driverId !== drv.id) {
+        res.status(403).json({ error: 'Forbidden: Order is not assigned to you' });
+        return;
+      }
+
+      const noteText =
+        body.note?.trim() ||
+        (milestone === 'ARRIVED_AT_STORE'
+          ? 'وصل المندوب إلى موقع المتجر لاستلام الطلب'
+          : 'وصل المندوب إلى موقع العميل للتسليم');
+
+      await db.insert(statusHistory).values({
+        orderId: order.id,
+        fromStatus: order.status,
+        toStatus: milestone,
+        changedByUserId: req.authUser!.id,
+        changedByRole: 'DRIVER',
+        note: noteText,
+      });
+
+      const [cust] = await db.select().from(customers).where(eq(customers.id, order.customerId)).limit(1);
+      if (cust?.userId) {
+        await db.insert(notifications).values({
+          userId: cust.userId,
+          titleAr: milestone === 'ARRIVED_AT_CUSTOMER' ? `المندوب وصل لموقعك — ${order.orderNumber}` : `المندوب وصل للمتجر — ${order.orderNumber}`,
+          titleEn: milestone === 'ARRIVED_AT_CUSTOMER' ? `Courier Arrived — ${order.orderNumber}` : `Courier at Store — ${order.orderNumber}`,
+          bodyAr: noteText,
+          bodyEn: milestone === 'ARRIVED_AT_CUSTOMER' ? 'Your courier has arrived at your dropoff location.' : 'Your courier arrived at the store for pickup.',
+          type: 'DELIVERY',
+        });
+      }
+
+      wsHub.broadcast(
+        'order:milestone',
+        { orderId: order.id, orderNumber: order.orderNumber, milestone, storeId: order.storeId, driverId: drv.id },
+        { storeId: order.storeId, driverId: drv.id, userIds: cust?.userId ? [cust.userId] : [] },
+      );
+
+      res.json({ ok: true, milestone });
+    },
+  );
+
+  router.post(
+    '/driver/orders/:id/status',
+    requireAuth,
+    requireRole('DRIVER', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const orderId = parsePositiveId(req.params.id);
+      if (!orderId) {
+        res.status(400).json({ error: 'Invalid order ID' });
+        return;
+      }
+      const drv = await getOrRequireDriver(req, res);
+      if (!drv) return;
+
+      const body = req.body as {
+        status?: string;
+        deliveryOtp?: string;
+        proofOfDeliveryUrl?: string;
+        proofNote?: string;
+      };
+      const targetStatus = String(body.status || '').toUpperCase() as OrderStatus;
+      const [order] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+      if (!order || order.driverId !== drv.id) {
+        res.status(403).json({ error: 'Forbidden: Order is not assigned to you' });
+        return;
+      }
+
+      const check = validateOrderTransition(order.status as OrderStatus, targetStatus, 'DRIVER');
+      if (!check.valid) {
+        res.status(400).json({ error: check.messageEn, errorAr: check.messageAr });
+        return;
+      }
+
+      if (targetStatus === 'DELIVERED' && order.deliveryOtpCode) {
+        if (String(body.deliveryOtp || '').trim() !== order.deliveryOtpCode) {
+          res.status(400).json({
+            error: 'Invalid delivery verification OTP',
+            errorAr: 'رمز تأكيد التسليم غير صحيح',
+          });
+          return;
+        }
+      }
+
+      const drvWallet = await ensureWalletForUser(req.authUser!.id, order.currencyCode);
+
+      const txResult = await db.transaction(async (tx) => {
+        const patch: Partial<typeof orders.$inferInsert> = {
+          status: targetStatus,
+          paymentStatus: targetStatus === 'DELIVERED' ? 'PAID' : order.paymentStatus,
+          updatedAt: new Date(),
+        };
+        if (targetStatus === 'DELIVERED') {
+          if (order.deliveryOtpCode) patch.deliveryOtpVerified = true;
+          if (body.proofOfDeliveryUrl?.trim()) patch.proofOfDeliveryUrl = body.proofOfDeliveryUrl.trim();
+          if (body.proofNote?.trim()) patch.proofNote = body.proofNote.trim();
+        }
+
+        // Atomic status guard prevents concurrent double-completion / double-earning
+        const rows = await tx
+          .update(orders)
+          .set(patch)
+          .where(and(eq(orders.id, order.id), eq(orders.status, order.status)))
+          .returning();
+
+        if (!rows[0]) {
+          return { conflict: true as const };
+        }
+
+        if (targetStatus === 'DELIVERED') {
+          await tx
+            .update(payments)
+            .set({ status: 'CAPTURED', verifiedAt: new Date() })
+            .where(eq(payments.orderId, order.id));
+          await tx
+            .update(drivers)
+            .set({ totalDeliveries: sql`${drivers.totalDeliveries} + 1` })
+            .where(eq(drivers.id, drv.id));
+
+          // Accrue loyalty points to customer
+          await tx
+            .update(customers)
+            .set({ loyaltyPoints: sql`${customers.loyaltyPoints} + 10` })
+            .where(eq(customers.id, order.customerId));
+
+          // Idempotent earning credit guard (prevents crediting driver wallet twice for the same order)
+          const existingEarning = await tx
+            .select({ id: walletTransactions.id })
+            .from(walletTransactions)
+            .where(
+              and(
+                eq(walletTransactions.walletId, drvWallet.id),
+                eq(walletTransactions.type, 'EARNING'),
+                eq(walletTransactions.referenceType, 'ORDER'),
+                eq(walletTransactions.referenceId, order.orderNumber),
+              ),
+            )
+            .limit(1);
+
+          const earning = Number(order.driverEarning || 0);
+          if (earning > 0 && !existingEarning[0]) {
+            const [freshWallet] = await tx.select().from(wallets).where(eq(wallets.id, drvWallet.id)).limit(1);
+            const curBalance = Number(freshWallet?.balance ?? drvWallet.balance);
+            await tx
+              .update(wallets)
+              .set({ balance: (curBalance + earning).toFixed(2), updatedAt: new Date() })
+              .where(eq(wallets.id, drvWallet.id));
+            await tx.insert(walletTransactions).values({
+              walletId: drvWallet.id,
+              type: 'EARNING',
+              amount: earning.toFixed(2),
+              referenceType: 'ORDER',
+              referenceId: order.orderNumber,
+              note: `مستحقات توصيل طلب ${order.orderNumber}`,
+            });
+          }
+          if (order.paymentMethod === 'COD') {
+            const existingCod = await tx
+              .select({ id: walletTransactions.id })
+              .from(walletTransactions)
+              .where(
+                and(
+                  eq(walletTransactions.walletId, drvWallet.id),
+                  eq(walletTransactions.type, 'CASH_COLLECTED'),
+                  eq(walletTransactions.referenceType, 'ORDER'),
+                  eq(walletTransactions.referenceId, order.orderNumber),
+                ),
+              )
+              .limit(1);
+            if (!existingCod[0]) {
+              await tx.insert(walletTransactions).values({
+                walletId: drvWallet.id,
+                type: 'CASH_COLLECTED',
+                amount: Number(order.totalAmount).toFixed(2),
+                referenceType: 'ORDER',
+                referenceId: order.orderNumber,
+                note: `تحصيل نقدي عند الاستلام للطلب ${order.orderNumber}`,
+              });
+            }
+          }
+        }
+
+        await tx.insert(statusHistory).values({
+          orderId: order.id,
+          fromStatus: order.status,
+          toStatus: targetStatus,
+          changedByUserId: req.authUser!.id,
+          changedByRole: 'DRIVER',
+          note: body.proofNote?.trim() || `تم تحديث حالة التوصيل إلى ${targetStatus}`,
+        });
+
+        const [cust] = await tx.select().from(customers).where(eq(customers.id, order.customerId)).limit(1);
+        if (cust?.userId) {
+          await tx.insert(notifications).values({
+            userId: cust.userId,
+            titleAr: `تحديث حالة التوصيل — ${order.orderNumber}`,
+            titleEn: `Delivery Update — ${order.orderNumber}`,
+            bodyAr: `أصبحت حالة طلبك الآن: ${targetStatus}`,
+            bodyEn: `Your order status is now: ${targetStatus}`,
+            type: 'DELIVERY',
+          });
+        }
+
+        return { conflict: false as const, order: rows[0] };
+      });
+
+      if (txResult.conflict || !txResult.order) {
+        res.status(409).json({
+          error: 'Order status was already updated concurrently',
+          errorAr: 'تم تحديث حالة الطلب مسبقاً',
+        });
+        return;
+      }
+
+      const updated = txResult.order;
+      const [custAfter] = await db.select({ userId: customers.userId }).from(customers).where(eq(customers.id, updated.customerId)).limit(1);
+      wsHub.broadcast(
+        'order:status_changed',
+        {
+          orderId: updated.id,
+          orderNumber: updated.orderNumber,
+          storeId: updated.storeId,
+          status: updated.status,
+          driverId: drv.id,
+        },
+        {
+          storeId: updated.storeId,
+          driverId: drv.id,
+          userIds: custAfter?.userId ? [custAfter.userId] : [],
+        },
+      );
+
+      res.json({ order: updated });
+    },
+  );
+
+  router.get(
+    '/driver/earnings',
+    requireAuth,
+    requireRole('DRIVER', 'ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const drv = await getOrRequireDriver(req, res);
+      if (!drv) return;
+
+      const [delivered, cancelledRows] = await Promise.all([
+        db
+          .select()
+          .from(orders)
+          .where(and(eq(orders.driverId, drv.id), eq(orders.status, 'DELIVERED')))
+          .orderBy(desc(orders.updatedAt)),
+        db
+          .select({ cnt: sql<number>`count(*)::int` })
+          .from(orders)
+          .where(and(eq(orders.driverId, drv.id), eq(orders.status, 'CANCELLED'))),
+      ]);
+
+      const now = new Date();
+      const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+      const startOfWeek = startOfDay - 6 * 86400000;
+      const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+
+      let todayEarnings = 0;
+      let weekEarnings = 0;
+      let monthEarnings = 0;
+      let totalEarnings = 0;
+      let codCollected = 0;
+      let durationSumMins = 0;
+      let durationCount = 0;
+
+      for (const o of delivered) {
+        const earn = Number(o.driverEarning || 0);
+        const ts = o.updatedAt.getTime();
+        totalEarnings += earn;
+        if (ts >= startOfDay) todayEarnings += earn;
+        if (ts >= startOfWeek) weekEarnings += earn;
+        if (ts >= startOfMonth) monthEarnings += earn;
+        if (o.paymentMethod === 'COD') codCollected += Number(o.totalAmount || 0);
+        const mins = Math.max(1, Math.round((ts - o.createdAt.getTime()) / 60000));
+        if (Number.isFinite(mins)) {
+          durationSumMins += mins;
+          durationCount += 1;
+        }
+      }
+
+      res.json({
+        totalDeliveries: drv.totalDeliveries,
+        cancelledCount: cancelledRows[0]?.cnt ?? 0,
+        avgDeliveryMinutes: durationCount > 0 ? Math.round(durationSumMins / durationCount) : 0,
+        todayEarnings: Number(todayEarnings.toFixed(2)),
+        weekEarnings: Number(weekEarnings.toFixed(2)),
+        monthEarnings: Number(monthEarnings.toFixed(2)),
+        totalEarnings: Number(totalEarnings.toFixed(2)),
+        codCollected: Number(codCollected.toFixed(2)),
+        deliveries: delivered,
+      });
+    },
+  );
+
+  // ---------------------------------------------------------------------------
+  // 8. ADMIN & DESKTOP CONSOLE ROUTES (SUPER_ADMIN / ADMIN ONLY)
+  // ---------------------------------------------------------------------------
+  router.get(
+    '/admin/dashboard',
+    requireAuth,
+    requireRole('ADMIN', 'SUPER_ADMIN'),
+    async (_req, res) => {
+      const [allOrders, allStores, allMerchants, allDrivers, allZones, recentLogs] = await Promise.all([
+        db.select().from(orders).orderBy(desc(orders.createdAt)),
+        db.select().from(stores),
+        db.select().from(merchants),
+        db
+          .select({
+            driver: drivers,
+            fullName: users.fullName,
+            email: users.email,
+            phone: users.phone,
+          })
+          .from(drivers)
+          .innerJoin(users, eq(drivers.userId, users.id)),
+        db.select().from(deliveryZones).orderBy(deliveryZones.id),
+        db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(25),
+      ]);
+
+      const delivered = allOrders.filter((o) => o.status === 'DELIVERED');
+      const totalRevenue = delivered.reduce((s, o) => s + Number(o.totalAmount), 0);
+      const totalCommission = delivered.reduce((s, o) => s + Number(o.commissionAmount), 0);
+      const activeOrders = allOrders.filter((o) => !['DELIVERED', 'CANCELLED', 'REJECTED'].includes(o.status));
+
+      res.json({
+        kpis: {
+          totalOrders: allOrders.length,
+          activeOrders: activeOrders.length,
+          deliveredOrders: delivered.length,
+          totalRevenue: Number(totalRevenue.toFixed(2)),
+          totalCommission: Number(totalCommission.toFixed(2)),
+          totalStores: allStores.length,
+          pendingMerchants: allMerchants.filter((m) => m.verificationStatus === 'PENDING').length,
+          totalDrivers: allDrivers.length,
+          onlineDrivers: allDrivers.filter((d) => d.driver.isOnline).length,
+          pendingDrivers: allDrivers.filter((d) => d.driver.verificationStatus === 'PENDING').length,
+        },
+        orders: allOrders.slice(0, 50),
+        stores: allStores,
+        merchants: allMerchants,
+        drivers: allDrivers.map((d) => ({
+          ...d.driver,
+          fullName: d.fullName,
+          email: d.email,
+          phone: d.phone,
+        })),
+        zones: allZones,
+        auditLogs: recentLogs,
+      });
+    },
+  );
+
+  router.get('/admin/users', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), async (_req, res) => {
+    const rows = await db
+      .select({
+        id: users.id,
+        email: users.email,
+        fullName: users.fullName,
+        phone: users.phone,
+        isActive: users.isActive,
+        preferredLang: users.preferredLang,
+        createdAt: users.createdAt,
+        roleCode: roles.code,
+        roleNameAr: roles.nameAr,
+      })
+      .from(users)
+      .innerJoin(roles, eq(users.roleId, roles.id))
+      .orderBy(desc(users.id));
+    res.json({ users: rows });
+  });
+
+  router.patch('/admin/users/:id', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), async (req: AuthRequest, res) => {
+    const targetId = parsePositiveId(req.params.id);
+    if (!targetId) {
+      res.status(400).json({ error: 'Invalid user ID' });
+      return;
+    }
+    const body = req.body as { isActive?: boolean; roleCode?: string };
+    const updates: Partial<typeof users.$inferInsert> = { updatedAt: new Date() };
+    if (typeof body.isActive === 'boolean') updates.isActive = body.isActive;
+    if (body.roleCode) {
+      const [r] = await db.select().from(roles).where(eq(roles.code, body.roleCode.toUpperCase())).limit(1);
+      if (r) updates.roleId = r.id;
+    }
+    const [updated] = await db.update(users).set(updates).where(eq(users.id, targetId)).returning();
+    await logAudit(req.authUser!.id, 'USER_UPDATED_BY_ADMIN', 'USER', targetId, updates, req.ip ?? '');
+    res.json({ user: updated });
+  });
+
+  router.get('/admin/zones', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), async (_req, res) => {
+    const list = await db.select().from(deliveryZones).orderBy(deliveryZones.id);
+    res.json({ zones: list });
+  });
+
+  router.post('/admin/zones', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), async (req: AuthRequest, res) => {
+    const body = req.body as {
+      nameAr?: string;
+      nameEn?: string;
+      country?: string;
+      city?: string;
+      district?: string;
+      currencyCode?: string;
+      centerLat?: number;
+      centerLng?: number;
+      radiusKm?: number;
+      baseFee?: number;
+      perKmFee?: number;
+    };
+    if (!body.nameAr?.trim() || !Number.isFinite(Number(body.centerLat)) || !Number.isFinite(Number(body.centerLng))) {
+      res.status(400).json({ error: 'Zone name and coordinates are required' });
+      return;
+    }
+    const defaults = await getPlatformDeliveryDefaults();
+    const [created] = await db
+      .insert(deliveryZones)
+      .values({
+        nameAr: body.nameAr.trim(),
+        nameEn: (body.nameEn || body.nameAr).trim(),
+        country: (body.country || defaults.countryNameAr).trim(),
+        city: (body.city || defaults.defaultCity).trim(),
+        district: (body.district || '').trim(),
+        currencyCode: (body.currencyCode || defaults.currencyCode).trim().toUpperCase(),
+        centerLat: Number(body.centerLat),
+        centerLng: Number(body.centerLng),
+        radiusKm: Number(body.radiusKm) || 18,
+        baseFee: (Number(body.baseFee) || defaults.baseDeliveryFee).toFixed(2),
+        perKmFee: (Number(body.perKmFee) || defaults.extraPerKmFee).toFixed(2),
+        isActive: true,
+      })
+      .returning();
+
+    await logAudit(req.authUser!.id, 'DELIVERY_ZONE_CREATED', 'ZONE', created.id, { nameAr: created.nameAr }, req.ip ?? '');
+    res.status(201).json({ zone: created });
+  });
+
+  router.post(
+    '/admin/merchants/:id/verify',
+    requireAuth,
+    requireRole('ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const merchantId = parsePositiveId(req.params.id);
+      if (!merchantId) {
+        res.status(400).json({ error: 'Invalid merchant ID' });
+        return;
+      }
+      const status = (req.body as { status?: string })?.status === 'REJECTED' ? 'REJECTED' : 'APPROVED';
+      const [updated] = await db
+        .update(merchants)
+        .set({ verificationStatus: status })
+        .where(eq(merchants.id, merchantId))
+        .returning();
+
+      await logAudit(req.authUser!.id, `MERCHANT_${status}`, 'MERCHANT', merchantId, { status }, req.ip ?? '');
+      wsHub.broadcast('catalog:updated', { merchantId });
+      res.json({ merchant: updated });
+    },
+  );
+
+  router.post(
+    '/admin/drivers/:id/verify',
+    requireAuth,
+    requireRole('ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const driverId = parsePositiveId(req.params.id);
+      if (!driverId) {
+        res.status(400).json({ error: 'Invalid driver ID' });
+        return;
+      }
+      const rawStatus = String((req.body as { status?: string })?.status || 'APPROVED').toUpperCase();
+      const allowedStatuses = ['APPROVED', 'REJECTED', 'NEEDS_MORE_INFO', 'SUSPENDED', 'PENDING'] as const;
+      const status = allowedStatuses.includes(rawStatus as (typeof allowedStatuses)[number]) ? rawStatus : 'APPROVED';
+
+      const [updated] = await db
+        .update(drivers)
+        .set({
+          verificationStatus: status,
+          ...(status !== 'APPROVED' ? { isOnline: false } : {}),
+        })
+        .where(eq(drivers.id, driverId))
+        .returning();
+
+      if (updated?.userId) {
+        await db.insert(notifications).values({
+          userId: updated.userId,
+          titleAr: `تحديث حالة اعتماد المندوب: ${status}`,
+          titleEn: `Courier Account Status: ${status}`,
+          bodyAr:
+            status === 'APPROVED'
+              ? 'تم اعتماد حسابك كمندوب بنجاح! يمكنك الآن الاتصال واستقبال طلبات التوصيل.'
+              : `تم تحديث حالة حسابك إلى (${status})، يرجى مراجعة صفحة التوثيق.`,
+          bodyEn:
+            status === 'APPROVED'
+              ? 'Your courier account is approved. You can now go online and accept delivery tasks.'
+              : `Your courier account status is now (${status}). Please review KYC requirements.`,
+          type: 'KYC',
+        });
+      }
+
+      await logAudit(req.authUser!.id, `DRIVER_${status}`, 'DRIVER', driverId, { status }, req.ip ?? '');
+      res.json({ driver: updated });
+    },
+  );
+
+  router.post(
+    '/admin/orders/:id/reassign',
+    requireAuth,
+    requireRole('ADMIN', 'SUPER_ADMIN'),
+    async (req: AuthRequest, res) => {
+      const orderId = parsePositiveId(req.params.id);
+      if (!orderId) {
+        res.status(400).json({ error: 'Invalid order ID' });
+        return;
+      }
+      const driverId = (req.body as { driverId?: number })?.driverId;
+      const [order] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+      if (!order) {
+        res.status(404).json({ error: 'Order not found' });
+        return;
+      }
+
+      const offer = await dispatchOrderToNextDriver(orderId, driverId ? Number(driverId) : undefined);
+      await logAudit(req.authUser!.id, 'ORDER_DISPATCH_REASSIGNED', 'ORDER', orderId, { driverId: driverId ?? null, offerId: offer?.id ?? null }, req.ip ?? '');
+      wsHub.broadcast('order:reassigned', { orderId, offerId: offer?.id ?? null });
+      res.json({ offer });
+    },
+  );
+
+  router.get('/admin/finance', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), async (_req, res) => {
+    const [allPayments, allCommissions, allSettlements, allRefunds] = await Promise.all([
+      db.select().from(payments).orderBy(desc(payments.createdAt)).limit(50),
+      db.select().from(commissions).orderBy(desc(commissions.createdAt)).limit(50),
+      db.select().from(settlements).orderBy(desc(settlements.createdAt)).limit(50),
+      db.select().from(refunds).orderBy(desc(refunds.createdAt)).limit(50),
+    ]);
+    res.json({ payments: allPayments, commissions: allCommissions, settlements: allSettlements, refunds: allRefunds });
+  });
+
+  router.post('/admin/finance/settlements', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), async (req: AuthRequest, res) => {
+    const body = req.body as {
+      entityType?: string;
+      entityId?: number;
+      merchantId?: number;
+      driverId?: number;
+      totalGross?: number;
+      totalCommission?: number;
+    };
+    const entityType = body.entityType === 'DRIVER' || body.driverId ? 'DRIVER' : 'MERCHANT';
+    const entityId = Number(entityType === 'DRIVER' ? body.driverId || body.entityId : body.merchantId || body.entityId);
+    if (!entityId) {
+      res.status(400).json({ error: 'merchantId or driverId is required' });
+      return;
+    }
+    const gross = Number(body.totalGross || 0);
+    const comm = Number(body.totalCommission || 0);
+    const net = Math.max(0, gross - comm);
+
+    const [created] = await db
+      .insert(settlements)
+      .values({
+        merchantId: entityType === 'MERCHANT' ? entityId : null,
+        entityType,
+        entityId,
+        periodStart: new Date(Date.now() - 7 * 86400000),
+        periodEnd: new Date(),
+        totalGross: gross.toFixed(2),
+        totalCommission: comm.toFixed(2),
+        netPayout: net.toFixed(2),
+        status: 'PAID',
+        paidAt: new Date(),
+      })
+      .returning();
+
+    await logAudit(req.authUser!.id, 'SETTLEMENT_PAID', 'SETTLEMENT', created.id, { entityType, entityId, netPayout: created.netPayout }, req.ip ?? '');
+    res.status(201).json({ settlement: created });
+  });
+
+  router.post('/admin/finance/refunds', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), async (req: AuthRequest, res) => {
+    const body = req.body as { orderId?: number; amount?: number; reason?: string };
+    const orderId = Number(body.orderId);
+    const amount = Number(body.amount);
+    if (!orderId || !body.reason?.trim()) {
+      res.status(400).json({ error: 'orderId and reason are required' });
+      return;
+    }
+
+    const [payment] = await db.select().from(payments).where(eq(payments.orderId, orderId)).limit(1);
+    if (!payment) {
+      res.status(404).json({ error: 'Payment record not found' });
+      return;
+    }
+
+    const [agg] = await db
+      .select({ total: sql<string>`coalesce(sum(${refunds.amount}), 0)::text` })
+      .from(refunds)
+      .where(and(eq(refunds.orderId, orderId), eq(refunds.status, 'PROCESSED')));
+    const alreadyRefunded = Number(agg?.total ?? 0);
+
+    const valid = validateRefundAmount(Number(payment.amount), alreadyRefunded, amount, payment.currency || 'YER');
+    if (!valid.valid) {
+      res.status(400).json({ error: valid.reasonEn, errorAr: valid.reasonAr });
+      return;
+    }
+
+    const [refund] = await db.transaction(async (tx) => {
+      const rows = await tx
+        .insert(refunds)
+        .values({
+          paymentId: payment.id,
+          orderId,
+          amount: amount.toFixed(2),
+          reason: body.reason!.trim(),
+          status: 'PROCESSED',
+          processedByUserId: req.authUser!.id,
+        })
+        .returning();
+
+      if (alreadyRefunded + amount >= Number(payment.amount)) {
+        await tx.update(payments).set({ status: 'REFUNDED' }).where(eq(payments.id, payment.id));
+        await tx.update(orders).set({ paymentStatus: 'REFUNDED', updatedAt: new Date() }).where(eq(orders.id, orderId));
+      }
+      return rows;
+    });
+
+    await logAudit(req.authUser!.id, 'REFUND_PROCESSED', 'REFUND', refund.id, { orderId, amount }, req.ip ?? '');
+    res.status(201).json({ refund });
+  });
+
+  router.get('/admin/coupons', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), async (_req, res) => {
+    const list = await db.select().from(coupons).orderBy(desc(coupons.id));
+    res.json({ coupons: list });
+  });
+
+  router.post('/admin/coupons', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), async (req: AuthRequest, res) => {
+    const body = req.body as {
+      code?: string;
+      discountType?: string;
+      discountValue?: number;
+      minOrderAmount?: number;
+      maxDiscount?: number;
+      usageLimit?: number;
+    };
+    if (!body.code?.trim() || !(Number(body.discountValue) > 0)) {
+      res.status(400).json({ error: 'Valid code and discount value required' });
+      return;
+    }
+    const defaults = await getPlatformDeliveryDefaults();
+    const defaultMaxDiscount = defaults.currencyCode === 'YER' ? 5000 : 50;
+    const [created] = await db
+      .insert(coupons)
+      .values({
+        code: body.code.trim().toUpperCase(),
+        discountType: body.discountType === 'FIXED' ? 'FIXED' : 'PERCENT',
+        discountValue: Number(body.discountValue).toFixed(2),
+        minOrderAmount: (Number(body.minOrderAmount) || 0).toFixed(2),
+        maxDiscount: (Number(body.maxDiscount) || defaultMaxDiscount).toFixed(2),
+        usageLimit: Math.max(1, Number(body.usageLimit) || 500),
+        expiresAt: new Date(Date.now() + 365 * 86400000),
+        isActive: true,
+      })
+      .returning();
+    await logAudit(req.authUser!.id, 'COUPON_CREATED', 'COUPON', created.id, { code: created.code }, req.ip ?? '');
+    res.status(201).json({ coupon: created });
+  });
+
+  router.get('/admin/tickets', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), async (_req, res) => {
+    const list = await db.select().from(supportTickets).orderBy(desc(supportTickets.createdAt));
+    res.json({ tickets: list });
+  });
+
+  router.patch('/admin/tickets/:id', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), async (req: AuthRequest, res) => {
+    const ticketId = parsePositiveId(req.params.id);
+    if (!ticketId) {
+      res.status(400).json({ error: 'Invalid ticket ID' });
+      return;
+    }
+    const status = String((req.body as { status?: string })?.status || 'RESOLVED').toUpperCase();
+    const [updated] = await db
+      .update(supportTickets)
+      .set({ status })
+      .where(eq(supportTickets.id, ticketId))
+      .returning();
+    await logAudit(req.authUser!.id, 'TICKET_UPDATED', 'TICKET', ticketId, { status }, req.ip ?? '');
+    res.json({ ticket: updated });
+  });
+
+  router.get('/admin/settings', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), async (_req, res) => {
+    const rows = await db.select().from(platformSettings);
+    res.json({ settings: rows });
+  });
+
+  router.post('/admin/settings', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), async (req: AuthRequest, res) => {
+    const body = req.body as { key?: string; valueJson?: Record<string, unknown> };
+    if (!body.key?.trim() || !body.valueJson) {
+      res.status(400).json({ error: 'key and valueJson are required' });
+      return;
+    }
+    const [saved] = await db
+      .insert(platformSettings)
+      .values({
+        key: body.key.trim(),
+        valueJson: body.valueJson,
+        updatedByUserId: req.authUser!.id,
+        updatedAt: new Date(),
+      })
+      .onConflictDoUpdate({
+        target: platformSettings.key,
+        set: {
+          valueJson: body.valueJson,
+          updatedByUserId: req.authUser!.id,
+          updatedAt: new Date(),
+        },
+      })
+      .returning();
+
+    await logAudit(req.authUser!.id, 'SETTING_UPDATED', 'SETTING', saved.key, body.valueJson, req.ip ?? '');
+    res.json({ setting: saved });
+  });
+
+  router.put('/admin/settings', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), async (req: AuthRequest, res) => {
+    const body = req.body as {
+      deliveryDefaults?: Record<string, unknown>;
+      companyProfile?: Record<string, unknown>;
+    };
+
+    const updatedKeys: string[] = [];
+    for (const [settingKey, patch] of [
+      ['delivery_defaults', body.deliveryDefaults],
+      ['company_profile', body.companyProfile],
+    ] as const) {
+      if (!patch || typeof patch !== 'object') continue;
+      const [existing] = await db.select().from(platformSettings).where(eq(platformSettings.key, settingKey)).limit(1);
+      const merged = { ...((existing?.valueJson as Record<string, unknown>) ?? {}), ...patch };
+      await db
+        .insert(platformSettings)
+        .values({
+          key: settingKey,
+          valueJson: merged,
+          updatedByUserId: req.authUser!.id,
+          updatedAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: platformSettings.key,
+          set: { valueJson: merged, updatedByUserId: req.authUser!.id, updatedAt: new Date() },
+        });
+      updatedKeys.push(settingKey);
+    }
+
+    await logAudit(req.authUser!.id, 'PLATFORM_SETTINGS_SAVED', 'SETTING', updatedKeys.join(','), body, req.ip ?? '');
+    res.json({ ok: true, updatedKeys });
+  });
+
+  router.get('/admin/audit-logs', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), async (_req, res) => {
+    const logs = await db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(100);
+    res.json({ logs });
+  });
+
+  // Register modular enterprise routers
+  registerUploadsAndExtraAuthRoutes(router);
+  registerEnterpriseAddonRoutes(router);
+  registerSysAdminRoutes(router);
+
+  // Explicit JSON 404 handler so unmatched /api/* paths never fall through to SPA HTML
+  router.use((req, res) => {
+    res.status(404).json({
+      error: `API endpoint not found: ${req.method} ${req.originalUrl}`,
+      errorAr: 'مسار الواجهة البرمجية المطلوب غير موجود',
+    });
+  });
+
+  // Express error logger into system_errors table
+  router.use(async (err: Error, req: AuthRequest, res: express.Response, _next: express.NextFunction) => {
+    console.error('API Error:', err);
+    try {
+      await db.insert(systemErrors).values({
+        route: req.originalUrl.slice(0, 250),
+        method: req.method,
+        statusCode: 500,
+        message: String(err.message || 'Internal server error').slice(0, 500),
+        userId: req.authUser?.id ?? null,
+      });
+    } catch {
+      // ignore error logging failure
+    }
+    res.status(500).json({ error: 'Internal server error', errorAr: 'حدث خطأ غير متوقع في الخادم' });
+  });
+
+  return router;
+}

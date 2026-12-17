@@ -1,0 +1,1150 @@
+import 'dotenv/config';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { inArray, eq } from 'drizzle-orm';
+import { createPool, db } from '../src/db/index.ts';
+import {
+  addresses,
+  auditLogs,
+  biometricCredentials,
+  categories,
+  commissions,
+  coupons,
+  customers,
+  documents,
+  driverAssignments,
+  driverLocations,
+  drivers,
+  favorites,
+  loginAttempts,
+  merchants,
+  notifications,
+  orderItems,
+  orderMessages,
+  orders,
+  payments,
+  platformSettings,
+  products,
+  reviews,
+  roles,
+  sessions,
+  statusHistory,
+  stores,
+  supportTickets,
+  systemBackups,
+  uploads,
+  users,
+  wallets,
+  walletTransactions,
+} from '../src/db/schema.ts';
+import { hashPassword } from '../src/server/authTokens.ts';
+
+const BASE_URL = 'http://localhost:3000';
+const WS_URL = 'ws://localhost:3000/ws';
+
+async function api<T>(
+  routePath: string,
+  options: { method?: string; token?: string; body?: unknown } = {},
+): Promise<{ status: number; data: T; text?: string }> {
+  const headers: Record<string, string> = {};
+  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  if (options.token) headers['Authorization'] = `Bearer ${options.token}`;
+
+  const res = await fetch(`${BASE_URL}${routePath}`, {
+    method: options.method ?? 'GET',
+    headers,
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+  });
+  const text = await res.text();
+  let data = {} as T;
+  try {
+    data = JSON.parse(text) as T;
+  } catch {
+    // non-json response (e.g. CSV)
+  }
+  return { status: res.status, data, text };
+}
+
+test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', async () => {
+  const suffix = Date.now().toString(36);
+  const createdUserIds: number[] = [];
+  const createdMerchantIds: number[] = [];
+  const createdStoreIds: number[] = [];
+  const createdDriverIds: number[] = [];
+  const createdOrderIds: number[] = [];
+  const createdCustomerIds: number[] = [];
+  const createdCouponCodes: string[] = [];
+  const createdTicketIds: number[] = [];
+  const createdDocIds: number[] = [];
+  const createdBackupIds: number[] = [];
+  const createdUploadFiles: string[] = [];
+
+  let wsAdmin: WebSocket | null = null;
+  let wsCustB: WebSocket | null = null;
+
+  try {
+    // 1. Health, Site Config (Yemen / YER) & Unauthenticated WS Rejection
+    const health = await api<{ status: string; database: string }>('/api/health');
+    assert.equal(health.status, 200);
+    assert.equal(health.data.database, 'connected');
+
+    const siteCfg = await api<{
+      deliveryDefaults: { currencyCode: string; defaultCity: string; countryCode: string };
+      appVersions?: {
+        releasesPageUrl?: string;
+        customerAndroid?: { packageId?: string; downloadUrl?: string };
+        customerIos?: { bundleIdentifier?: string; downloadUrl?: string };
+        driverAndroid?: { packageId?: string; downloadUrl?: string };
+        driverIos?: { bundleIdentifier?: string; downloadUrl?: string };
+        desktopWindows?: { packageId?: string; downloadUrl?: string };
+      };
+    }>('/api/public/site-config');
+    assert.equal(siteCfg.status, 200);
+    assert.equal(siteCfg.data.deliveryDefaults.currencyCode, 'YER');
+    assert.equal(siteCfg.data.deliveryDefaults.countryCode, 'YE');
+    assert.equal(siteCfg.data.appVersions?.customerAndroid?.packageId, 'com.mawasil.customer');
+    assert.equal(siteCfg.data.appVersions?.customerIos?.bundleIdentifier, 'com.mawasil.customer');
+    assert.equal(siteCfg.data.appVersions?.driverAndroid?.packageId, 'com.mawasil.driver');
+    assert.equal(siteCfg.data.appVersions?.driverIos?.bundleIdentifier, 'com.mawasil.driver');
+    assert.equal(siteCfg.data.appVersions?.desktopWindows?.packageId, 'com.mawasil.desktop');
+    for (const url of [
+      siteCfg.data.appVersions?.customerAndroid?.downloadUrl,
+      siteCfg.data.appVersions?.customerIos?.downloadUrl,
+      siteCfg.data.appVersions?.driverAndroid?.downloadUrl,
+      siteCfg.data.appVersions?.driverIos?.downloadUrl,
+      siteCfg.data.appVersions?.desktopWindows?.downloadUrl,
+    ]) {
+      assert.ok(
+        url?.startsWith('https://github.com/m415331415331m/M/releases/'),
+        `Release downloadUrl must point to official GitHub Releases: ${url}`,
+      );
+    }
+
+    // Seeded Yemeni stores showcase & active coupons
+    const pubStoresRes = await api<{ stores: Array<{ id: number; type: string; imageUrl: string }> }>('/api/public/stores');
+    assert.equal(pubStoresRes.status, 200);
+    assert.ok(pubStoresRes.data.stores.length >= 6, 'Platform must seed rich Yemeni stores by default');
+    for (const kind of ['restaurant', 'grocery', 'pharmacy', 'retail']) {
+      assert.ok(pubStoresRes.data.stores.some((s) => s.type === kind), `Seeded stores must include category ${kind}`);
+    }
+    assert.ok(pubStoresRes.data.stores.every((s) => Boolean(s.imageUrl)), 'Every seeded store must have an imageUrl');
+
+    const pubOffersRes = await api<{ coupons: Array<{ code: string }> }>('/api/public/offers');
+    assert.equal(pubOffersRes.status, 200);
+    assert.ok(pubOffersRes.data.coupons.some((c) => c.code === 'MAWASIL15'));
+    assert.ok(pubOffersRes.data.coupons.some((c) => c.code === 'YEMEN500'));
+
+    // Unknown API routes MUST return JSON 404, never SPA HTML
+    const notFoundRes = await api<{ error?: string }>('/api/nonexistent-endpoint-test');
+    assert.equal(notFoundRes.status, 404);
+    assert.ok(notFoundRes.data.error, '404 API route must return structured JSON error');
+
+    // Unauthenticated WebSocket MUST be rejected with 4001
+    const unauthCloseCode = await new Promise<number>((resolve, reject) => {
+      const sock = new WebSocket(WS_URL);
+      const timer = setTimeout(() => {
+        sock.close();
+        reject(new Error('Unauthenticated WS timeout'));
+      }, 4000);
+      sock.addEventListener('close', (ev) => {
+        clearTimeout(timer);
+        resolve(ev.code);
+      });
+      sock.addEventListener('error', () => {
+        // close event fires next
+      });
+    });
+    assert.equal(unauthCloseCode, 4001, 'Unauthenticated WS connection must close with 4001');
+
+    // 2. Create temporary E2E SUPER_ADMIN in DB for testing Admin & SysAdmin flows
+    const [superAdminRole] = await db.select().from(roles).where(eq(roles.code, 'SUPER_ADMIN')).limit(1);
+    assert.ok(superAdminRole, 'SUPER_ADMIN role must exist');
+    const e2eAdminEmail = `e2e-sysadmin-${suffix}@mawasil.test`;
+    const e2eAdminPass = `SysAdm1n!${suffix}`;
+    const [e2eAdminUser] = await db
+      .insert(users)
+      .values({
+        email: e2eAdminEmail,
+        passwordHash: await hashPassword(e2eAdminPass),
+        fullName: 'E2E SysAdmin',
+        roleId: superAdminRole.id,
+        preferredLang: 'ar',
+        isActive: true,
+      })
+      .returning();
+    createdUserIds.push(e2eAdminUser.id);
+
+    const adminLogin = await api<{ token: string; user: { roleCode: string } }>('/api/auth/login', {
+      method: 'POST',
+      body: { email: e2eAdminEmail, password: e2eAdminPass, expectedPortal: 'DESKTOP' },
+    });
+    assert.equal(adminLogin.status, 200);
+    const adminToken = adminLogin.data.token;
+
+    // Consolidated portal isolation checks on Super Admin (Customer, Driver, Mobile & Web gates)
+    for (const portal of ['CUSTOMER_APP', 'DRIVER_APP', 'MOBILE'] as const) {
+      const adminMobAttempt = await api<{ errorCode?: string; errorAr?: string }>('/api/auth/login', {
+        method: 'POST',
+        body: { email: e2eAdminEmail, password: e2eAdminPass, expectedPortal: portal },
+      });
+      assert.equal(adminMobAttempt.status, 403, `Management role must be rejected by ${portal} login gate`);
+      assert.equal(adminMobAttempt.data.errorCode, 'ADMIN_ACCOUNT_DESKTOP_ONLY');
+      assert.ok(adminMobAttempt.data.errorAr?.includes('للمسؤول'));
+    }
+
+    assert.equal(
+      (await api('/api/auth/login', { method: 'POST', body: { email: e2eAdminEmail, password: e2eAdminPass, expectedPortal: 'WEB' } })).status,
+      403,
+      'Management role must be rejected by Public Web login gate',
+    );
+
+    // Ops ADMIN must be blocked from SUPER_ADMIN-only /api/sysadmin/overview
+    const [opsAdminRole] = await db.select().from(roles).where(eq(roles.code, 'ADMIN')).limit(1);
+    assert.ok(opsAdminRole);
+    const opsEmail = `e2e-ops-${suffix}@mawasil.test`;
+    const opsPass = `OpsAdm1n!${suffix}`;
+    const [opsUser] = await db
+      .insert(users)
+      .values({
+        email: opsEmail,
+        passwordHash: await hashPassword(opsPass),
+        fullName: 'E2E Ops Admin',
+        roleId: opsAdminRole.id,
+        preferredLang: 'ar',
+        isActive: true,
+      })
+      .returning();
+    createdUserIds.push(opsUser.id);
+    const opsLogin = await api<{ token: string }>('/api/auth/login', {
+      method: 'POST',
+      body: { email: opsEmail, password: opsPass, expectedPortal: 'DESKTOP' },
+    });
+    assert.equal(opsLogin.status, 200);
+    assert.equal(
+      (await api('/api/sysadmin/overview', { token: opsLogin.data.token })).status,
+      403,
+      'Operations ADMIN must NOT access SUPER_ADMIN system console',
+    );
+
+    // Connect authenticated Admin WS
+    const adminWsEvents: Array<{ event: string; payload: Record<string, unknown> }> = [];
+    wsAdmin = new WebSocket(`${WS_URL}?token=${encodeURIComponent(adminToken)}`);
+    await new Promise<void>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('Admin WS connect timeout')), 4000);
+      wsAdmin!.addEventListener('open', () => {
+        clearTimeout(t);
+        resolve();
+      });
+      wsAdmin!.addEventListener('error', (err) => {
+        clearTimeout(t);
+        reject(err);
+      });
+    });
+    wsAdmin.addEventListener('message', (ev) => {
+      try {
+        adminWsEvents.push(JSON.parse(String(ev.data)));
+      } catch {
+        // ignore
+      }
+    });
+
+    // 3. Customer A & Customer B Registration (Sana'a addresses + session revocation test)
+    const custAReg = await api<{ token: string; user: { id: number; roleCode: string } }>('/api/auth/register', {
+      method: 'POST',
+      body: {
+        email: `e2e-cust-a-${suffix}@mawasil.test`,
+        password: 'Password123!',
+        fullName: 'عميل صنعاء أ',
+        phone: '+967770001111',
+        role: 'CUSTOMER',
+      },
+    });
+    assert.equal(custAReg.status, 201);
+    createdUserIds.push(custAReg.data.user.id);
+    let custAToken = custAReg.data.token;
+
+    const custBReg = await api<{ token: string; user: { id: number } }>('/api/auth/register', {
+      method: 'POST',
+      body: {
+        email: `e2e-cust-b-${suffix}@mawasil.test`,
+        password: 'Password123!',
+        fullName: 'عميل آخر ب',
+        phone: '+967770002222',
+        role: 'CUSTOMER',
+      },
+    });
+    assert.equal(custBReg.status, 201);
+    createdUserIds.push(custBReg.data.user.id);
+    const custBToken = custBReg.data.token;
+
+    // Customer B WS to verify isolation (must NOT receive Customer A order chat/GPS)
+    const custBWsEvents: Array<{ event: string; payload: Record<string, unknown> }> = [];
+    wsCustB = new WebSocket(`${WS_URL}?token=${encodeURIComponent(custBToken)}`);
+    await new Promise<void>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('CustB WS connect timeout')), 4000);
+      wsCustB!.addEventListener('open', () => {
+        clearTimeout(t);
+        resolve();
+      });
+    });
+    wsCustB.addEventListener('message', (ev) => {
+      try {
+        custBWsEvents.push(JSON.parse(String(ev.data)));
+      } catch {
+        // ignore
+      }
+    });
+
+    const custRows = await db.select().from(customers).where(inArray(customers.userId, [custAReg.data.user.id, custBReg.data.user.id]));
+    createdCustomerIds.push(...custRows.map((c) => c.id));
+
+    const addrRes = await api<{ address: { id: number } }>('/api/customer/addresses', {
+      method: 'POST',
+      token: custAToken,
+      body: {
+        label: 'المنزل',
+        city: 'صنعاء',
+        district: 'حدة',
+        street: 'شارع حدة',
+        lat: 15.3547,
+        lng: 44.2066,
+        isDefault: true,
+      },
+    });
+    assert.equal(addrRes.status, 201);
+    const addressId = addrRes.data.address.id;
+
+    // Update address via PATCH & test normalized phone login
+    const addrPatch = await api<{ address: { id: number; label: string; building?: string } }>(`/api/customer/addresses/${addressId}`, {
+      method: 'PATCH',
+      token: custAToken,
+      body: { label: 'المنزل المحدث', building: 'برج 4', isDefault: true },
+    });
+    assert.equal(addrPatch.status, 200);
+    assert.equal(addrPatch.data.address.label, 'المنزل المحدث');
+
+    const phoneLogin = await api<{ token: string; user: { id: number } }>('/api/auth/login', {
+      method: 'POST',
+      body: { identifier: '+967 770-001111', password: 'Password123!', expectedPortal: 'MOBILE' },
+    });
+    assert.equal(phoneLogin.status, 200, 'Normalized phone login must succeed');
+    assert.equal(phoneLogin.data.user.id, custAReg.data.user.id);
+
+    const localPhoneLogin = await api<{ token: string; user: { id: number } }>('/api/auth/login', {
+      method: 'POST',
+      body: { identifier: '770001111', password: 'Password123!', expectedPortal: 'MOBILE', rememberMe: true },
+    });
+    assert.equal(localPhoneLogin.status, 200, 'Local Yemen phone login without +967 prefix must succeed');
+    assert.equal(localPhoneLogin.data.user.id, custAReg.data.user.id);
+
+    // 3b. Biometric Auth full lifecycle (Register -> Status -> Login -> Password Reset -> Disable)
+    const bioDeviceId = `e2e-bio-${suffix}`;
+    const bioSecret = `secret-${suffix}-${Date.now()}`;
+    const bioRegRes = await api<{ ok: boolean; enabled: boolean; deviceId: string }>('/api/auth/biometric/register', {
+      method: 'POST',
+      token: custAToken,
+      body: { deviceId: bioDeviceId, deviceSecret: bioSecret, deviceLabel: 'E2E Android Pixel' },
+    });
+    assert.equal(bioRegRes.status, 200);
+    assert.equal(bioRegRes.data.ok, true);
+    assert.equal(bioRegRes.data.enabled, true);
+
+    const bioStatusRes = await api<{ enabled: boolean; devices: Array<{ deviceId: string }> }>(
+      '/api/auth/biometric/status',
+      { token: custAToken },
+    );
+    assert.equal(bioStatusRes.status, 200);
+    assert.equal(bioStatusRes.data.enabled, true);
+    assert.equal(bioStatusRes.data.devices.some((c) => c.deviceId === bioDeviceId), true);
+
+    const bioLoginRes = await api<{ token: string; user: { id: number } }>('/api/auth/biometric/login', {
+      method: 'POST',
+      body: { deviceId: bioDeviceId, deviceSecret: bioSecret, expectedPortal: 'CUSTOMER_APP' },
+    });
+    assert.equal(bioLoginRes.status, 200, 'Biometric quick sign-in in Customer App must succeed');
+    assert.equal(bioLoginRes.data.user.id, custAReg.data.user.id);
+
+    const bioWrongAppRes = await api<{ errorCode?: string }>('/api/auth/biometric/login', {
+      method: 'POST',
+      body: { deviceId: bioDeviceId, deviceSecret: bioSecret, expectedPortal: 'DRIVER_APP' },
+    });
+    assert.equal(bioWrongAppRes.status, 403, 'Customer biometric credential must be rejected in Driver App');
+    assert.equal(bioWrongAppRes.data.errorCode, 'CUSTOMER_ACCOUNT_CUSTOMER_APP_ONLY');
+
+    const bioResetRes = await api<{ ok: boolean; token: string }>('/api/auth/biometric/reset-password', {
+      method: 'POST',
+      body: { deviceId: bioDeviceId, deviceSecret: bioSecret, newPassword: 'NewBioPassword123!' },
+    });
+    assert.equal(bioResetRes.status, 200, 'Biometric instant password reset must succeed');
+    assert.ok(bioResetRes.data.token);
+    custAToken = bioResetRes.data.token;
+
+    assert.equal(
+      (
+        await api('/api/auth/login', {
+          method: 'POST',
+          body: { identifier: `e2e-cust-a-${suffix}@mawasil.test`, password: 'NewBioPassword123!', expectedPortal: 'MOBILE' },
+        })
+      ).status,
+      200,
+      'Updated password from biometric recovery must work immediately',
+    );
+
+    // Forgot Password endpoint should work with both email and Yemen phone, and acknowledge biometric device
+    const forgotRes = await api<{ ok: boolean; hasBiometricDevice?: boolean }>(
+      '/api/auth/forgot-password',
+      {
+        method: 'POST',
+        body: { email: `e2e-cust-a-${suffix}@mawasil.test` },
+      },
+    );
+    assert.equal(forgotRes.status, 200);
+    assert.equal(forgotRes.data.ok, true);
+    assert.equal(forgotRes.data.hasBiometricDevice, true);
+
+    const forgotPhoneRes = await api<{ ok: boolean; hasBiometricDevice?: boolean }>(
+      '/api/auth/forgot-password',
+      {
+        method: 'POST',
+        body: { email: '770001111' },
+      },
+    );
+    assert.equal(forgotPhoneRes.status, 200);
+    assert.equal(forgotPhoneRes.data.hasBiometricDevice, true);
+
+    const bioDisableRes = await api<{ ok: boolean }>('/api/auth/biometric/disable', {
+      method: 'POST',
+      token: custAToken,
+      body: { deviceId: bioDeviceId },
+    });
+    assert.equal(bioDisableRes.status, 200);
+
+    const bioAfterDisable = await api('/api/auth/biometric/login', {
+      method: 'POST',
+      body: { deviceId: bioDeviceId, deviceSecret: bioSecret, expectedPortal: 'MOBILE' },
+    });
+    assert.equal(bioAfterDisable.status, 401, 'Disabled biometric credential must fail login immediately');
+
+    // Public dynamic GitHub releases endpoint & automatic download redirect check (Customer + Driver Android/iOS + Windows)
+    const relMetaRes = await api<{
+      appVersions?: {
+        customerAndroid?: { downloadUrl?: string };
+        customerIos?: { downloadUrl?: string };
+        driverAndroid?: { downloadUrl?: string };
+        driverIos?: { downloadUrl?: string };
+        desktopWindows?: { downloadUrl?: string };
+      };
+    }>('/api/public/releases/latest');
+    assert.equal(relMetaRes.status, 200);
+    assert.ok(relMetaRes.data.appVersions?.customerAndroid?.downloadUrl?.startsWith('https://github.com/'));
+    assert.ok(relMetaRes.data.appVersions?.customerIos?.downloadUrl?.startsWith('https://github.com/'));
+    assert.ok(relMetaRes.data.appVersions?.driverAndroid?.downloadUrl?.startsWith('https://github.com/'));
+    assert.ok(relMetaRes.data.appVersions?.driverIos?.downloadUrl?.startsWith('https://github.com/'));
+
+    const custAndRedirect = await fetch(`${BASE_URL}/api/downloads/customer/android/latest`, { redirect: 'manual' });
+    assert.equal(custAndRedirect.status, 302);
+    assert.match(custAndRedirect.headers.get('location') || '', /MAWASIL-(Customer|Mobile)\.apk/);
+
+    const custIosRedirect = await fetch(`${BASE_URL}/api/downloads/customer/ios/latest`, { redirect: 'manual' });
+    assert.equal(custIosRedirect.status, 302);
+    assert.ok(custIosRedirect.headers.get('location')?.includes('MAWASIL-Customer-iOS.ipa'));
+
+    const drvAndRedirect = await fetch(`${BASE_URL}/api/downloads/driver/android/latest`, { redirect: 'manual' });
+    assert.equal(drvAndRedirect.status, 302);
+    assert.ok(drvAndRedirect.headers.get('location')?.includes('MAWASIL-Driver.apk'));
+
+    const drvIosRedirect = await fetch(`${BASE_URL}/api/downloads/driver/ios/latest`, { redirect: 'manual' });
+    assert.equal(drvIosRedirect.status, 302);
+    assert.ok(drvIosRedirect.headers.get('location')?.includes('MAWASIL-Driver-iOS.ipa'));
+
+    const androidRedirect = await fetch(`${BASE_URL}/api/downloads/android/latest`, { redirect: 'manual' });
+    assert.equal(androidRedirect.status, 302, 'Legacy Android latest download endpoint must 302 redirect');
+    assert.match(androidRedirect.headers.get('location') || '', /MAWASIL-(Customer|Mobile)\.apk/);
+
+    const iosRedirect = await fetch(`${BASE_URL}/api/downloads/ios/latest`, { redirect: 'manual' });
+    assert.equal(iosRedirect.status, 302, 'Legacy Apple iOS latest download endpoint must 302 redirect');
+    assert.ok(iosRedirect.headers.get('location')?.includes('MAWASIL-Customer-iOS.ipa'));
+
+    const windowsRedirect = await fetch(`${BASE_URL}/api/downloads/windows/latest`, { redirect: 'manual' });
+    assert.equal(windowsRedirect.status, 302, 'Direct Windows latest download endpoint must 302 redirect');
+    assert.ok(windowsRedirect.headers.get('location')?.includes('MAWASIL-Desktop-Setup.exe'));
+
+    // 4. Hardened Upload Validation + Merchant Onboarding + KYC + Approval
+    const badUpload = await api('/api/uploads', {
+      method: 'POST',
+      token: custAToken,
+      body: { filename: 'evil.sh', dataBase64: Buffer.from('#!/bin/sh\necho pwn').toString('base64') },
+    });
+    assert.equal(badUpload.status, 415, 'Non-image/PDF executable signature must fail with 415');
+
+    // Valid 1x1 PNG header
+    const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+    const merchReg = await api<{ token: string; user: { id: number }; merchant: { id: number }; store: { id: number; slug: string } }>(
+      '/api/auth/register',
+      {
+        method: 'POST',
+        body: {
+          email: `e2e-merch-${suffix}@mawasil.test`,
+          password: 'Password123!',
+          fullName: 'تاجر صنعاء',
+          role: 'MERCHANT',
+          storeNameAr: `مطعم صنعاء الاختباري ${suffix}`,
+          storeNameEn: `Sanaa Test Kitchen ${suffix}`,
+          storeType: 'restaurant',
+          city: 'صنعاء',
+          addressText: 'صنعاء - شارع الستين',
+          lat: 15.3694,
+          lng: 44.191,
+        },
+      },
+    );
+    assert.equal(merchReg.status, 201);
+    createdUserIds.push(merchReg.data.user.id);
+    createdMerchantIds.push(merchReg.data.merchant.id);
+    createdStoreIds.push(merchReg.data.store.id);
+    const merchToken = merchReg.data.token;
+
+    // Customer & Merchant & Driver strict separated app isolation checks
+    assert.equal(
+      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-cust-a-${suffix}@mawasil.test`, password: 'NewBioPassword123!', expectedPortal: 'CUSTOMER_APP' } })).status,
+      200,
+    );
+    const custInDrvApp = await api<{ errorCode?: string }>('/api/auth/login', {
+      method: 'POST',
+      body: { email: `e2e-cust-a-${suffix}@mawasil.test`, password: 'NewBioPassword123!', expectedPortal: 'DRIVER_APP' },
+    });
+    assert.equal(custInDrvApp.status, 403, 'Customer MUST be rejected by separated Driver App');
+    assert.equal(custInDrvApp.data.errorCode, 'CUSTOMER_ACCOUNT_CUSTOMER_APP_ONLY');
+    assert.equal(
+      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-cust-a-${suffix}@mawasil.test`, password: 'NewBioPassword123!', expectedPortal: 'WEB' } })).status,
+      200,
+    );
+    assert.equal(
+      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-cust-a-${suffix}@mawasil.test`, password: 'NewBioPassword123!', expectedPortal: 'DESKTOP' } })).status,
+      403,
+      'Customer must be rejected by Desktop Console',
+    );
+    assert.equal(
+      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-merch-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'CUSTOMER_APP' } })).status,
+      403,
+      'Merchant must be rejected by Customer App',
+    );
+    assert.equal(
+      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-merch-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'DRIVER_APP' } })).status,
+      403,
+      'Merchant must be rejected by Driver App',
+    );
+    assert.equal(
+      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-merch-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'WEB' } })).status,
+      403,
+      'Merchant must be rejected by Public Web Storefront',
+    );
+
+    // Upload KYC image & attach to Merchant Documents
+    const goodUpload = await api<{ fileUrl: string; upload: { filename: string } }>('/api/uploads', {
+      method: 'POST',
+      token: merchToken,
+      body: { filename: 'cr.png', dataBase64: pngBase64, entityType: 'MERCHANT' },
+    });
+    assert.equal(goodUpload.status, 201);
+    createdUploadFiles.push(goodUpload.data.upload.filename);
+
+    const kycDoc = await api<{ document: { id: number } }>('/api/merchant/documents', {
+      method: 'POST',
+      token: merchToken,
+      body: { docType: 'COMMERCIAL_REG', fileUrl: goodUpload.data.fileUrl },
+    });
+    assert.equal(kycDoc.status, 201);
+    createdDocIds.push(kycDoc.data.document.id);
+
+    // Admin approves KYC doc & Merchant
+    assert.equal(
+      (await api(`/api/admin/documents/${kycDoc.data.document.id}/review`, {
+        method: 'POST',
+        token: adminToken,
+        body: { status: 'APPROVED' },
+      })).status,
+      200,
+    );
+    assert.equal(
+      (await api(`/api/admin/merchants/${merchReg.data.merchant.id}/verify`, {
+        method: 'POST',
+        token: adminToken,
+        body: { status: 'APPROVED' },
+      })).status,
+      200,
+    );
+
+    // Create Promo Coupon & Store Product (YER pricing)
+    const testCouponCode = `YE${suffix}`.toUpperCase();
+    createdCouponCodes.push(testCouponCode);
+    assert.equal(
+      (await api('/api/admin/coupons', {
+        method: 'POST',
+        token: adminToken,
+        body: { code: testCouponCode, discountType: 'PERCENT', discountValue: 10, minOrderAmount: 1000, maxDiscount: 5000 },
+      })).status,
+      201,
+    );
+
+    const prodRes = await api<{ product: { id: number } }>('/api/merchant/products', {
+      method: 'POST',
+      token: merchToken,
+      body: {
+        storeId: merchReg.data.store.id,
+        nameAr: 'سلتة يمنية اختبارية',
+        nameEn: 'Test Yemeni Saltah',
+        price: 3000,
+        stockQty: 20,
+      },
+    });
+    assert.equal(prodRes.status, 201);
+    const productId = prodRes.data.product.id;
+
+    // 5. Driver Onboarding + Offline Batch GPS Sync
+    const drvReg = await api<{ token: string; user: { id: number }; driver: { id: number } }>('/api/auth/register', {
+      method: 'POST',
+      body: {
+        email: `e2e-drv-${suffix}@mawasil.test`,
+        password: 'Password123!',
+        fullName: 'مندوب صنعاء',
+        role: 'DRIVER',
+        vehicleType: 'MOTORCYCLE',
+        plateNumber: 'YE-999',
+      },
+    });
+    assert.equal(drvReg.status, 201);
+    createdUserIds.push(drvReg.data.user.id);
+    createdDriverIds.push(drvReg.data.driver.id);
+    const drvToken = drvReg.data.token;
+
+    // Pending Driver gate: blocked from dispatch/availability before Admin approval
+    assert.equal(
+      (await api('/api/driver/availability', { method: 'POST', token: drvToken, body: { isOnline: true } })).status,
+      403,
+      'Pending KYC driver must NOT toggle online before approval',
+    );
+    assert.equal(
+      (await api('/api/driver/offers', { token: drvToken })).status,
+      403,
+      'Pending KYC driver must NOT poll dispatch offers before approval',
+    );
+    assert.equal(
+      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-drv-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'DRIVER_APP' } })).status,
+      200,
+    );
+    const drvInCustApp = await api<{ errorCode?: string }>('/api/auth/login', {
+      method: 'POST',
+      body: { email: `e2e-drv-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'CUSTOMER_APP' },
+    });
+    assert.equal(drvInCustApp.status, 403, 'Driver MUST be rejected by separated Customer App');
+    assert.equal(drvInCustApp.data.errorCode, 'DRIVER_ACCOUNT_DRIVER_APP_ONLY');
+    assert.equal(
+      (await api('/api/auth/login', { method: 'POST', body: { email: `e2e-drv-${suffix}@mawasil.test`, password: 'Password123!', expectedPortal: 'DESKTOP' } })).status,
+      403,
+    );
+
+    assert.equal(
+      (await api(`/api/admin/drivers/${drvReg.data.driver.id}/verify`, {
+        method: 'POST',
+        token: adminToken,
+        body: { status: 'APPROVED' },
+      })).status,
+      200,
+    );
+    assert.equal((await api('/api/driver/availability', { method: 'POST', token: drvToken, body: { isOnline: true } })).status, 200);
+    assert.equal(
+      (await api('/api/driver/location/batch', {
+        method: 'POST',
+        token: drvToken,
+        body: { points: [{ lat: 15.368, lng: 44.192 }, { lat: 15.369, lng: 44.191 }] },
+      })).status,
+      200,
+    );
+
+    // 6. Credit Customer A Wallet + Place Idempotent WALLET Order
+    assert.equal(
+      (await api('/api/admin/wallets/credit', {
+        method: 'POST',
+        token: adminToken,
+        body: { userId: custAReg.data.user.id, amount: 25000, note: 'E2E Topup' },
+      })).status,
+      200,
+    );
+
+    const idempKey = `e2e-key-${suffix}`;
+    const order1 = await api<{ order: { id: number; orderNumber: string; discountAmount: string; deliveryOtpCode?: string } }>(
+      '/api/customer/orders',
+      {
+        method: 'POST',
+        token: custAToken,
+        body: {
+          storeId: merchReg.data.store.id,
+          addressId,
+          paymentMethod: 'WALLET',
+          couponCode: testCouponCode,
+          idempotencyKey: idempKey,
+          items: [{ productId, quantity: 2 }], // 6000 YER -> 10% = 600 YER discount
+        },
+      },
+    );
+    assert.equal(order1.status, 201);
+    const orderId = order1.data.order.id;
+    createdOrderIds.push(orderId);
+    assert.equal(Number(order1.data.order.discountAmount), 600);
+
+    // Duplicate retry with identical idempotencyKey MUST return same order (deduplicated)
+    const orderDup = await api<{ order: { id: number }; deduplicated?: boolean }>('/api/customer/orders', {
+      method: 'POST',
+      token: custAToken,
+      body: {
+        storeId: merchReg.data.store.id,
+        addressId,
+        paymentMethod: 'WALLET',
+        idempotencyKey: idempKey,
+        items: [{ productId, quantity: 2 }],
+      },
+    });
+    assert.equal(orderDup.status, 200);
+    assert.equal(orderDup.data.order.id, orderId);
+    assert.equal(orderDup.data.deduplicated, true);
+
+    // 7. Merchant KDS Queue + Finance CSV Export + Order Chat Room Isolation
+    const kdsRes = await api<{ orders: Array<{ id: number }> }>('/api/merchant/kds', { token: merchToken });
+    assert.equal(kdsRes.status, 200);
+    assert.equal(kdsRes.data.orders.some((o) => o.id === orderId), true);
+
+    assert.equal((await api(`/api/merchant/orders/${orderId}/accept`, { method: 'POST', token: merchToken, body: { prepMinutes: 15 } })).status, 200);
+    assert.equal((await api(`/api/merchant/orders/${orderId}/preparing`, { method: 'POST', token: merchToken })).status, 200);
+    assert.equal((await api(`/api/merchant/orders/${orderId}/ready`, { method: 'POST', token: merchToken })).status, 200);
+
+    // Driver accepts offer
+    const offersRes = await api<{ offers: Array<{ id: number; orderId: number }> }>('/api/driver/offers', { token: drvToken });
+    const myOffer = offersRes.data.offers.find((o) => o.orderId === orderId);
+    assert.ok(myOffer, 'Driver should receive offer');
+    assert.equal((await api(`/api/driver/offers/${myOffer.id}/accept`, { method: 'POST', token: drvToken })).status, 200);
+
+    // Storefront browsing, search & Customer Favorites ("Heart" / القلب) toggle flow
+    const storesSearch = await api<{ stores: Array<{ id: number; slug: string }> }>(
+      `/api/public/stores?q=${encodeURIComponent(suffix)}`,
+    );
+    assert.equal(storesSearch.status, 200);
+    assert.ok(storesSearch.data.stores.some((s) => s.id === merchReg.data.store.id));
+
+    const favAdd = await api<{ isFavorite: boolean }>(`/api/customer/favorites/${merchReg.data.store.id}`, {
+      method: 'POST',
+      token: custAToken,
+    });
+    assert.equal(favAdd.status, 200);
+    assert.equal(favAdd.data.isFavorite, true);
+
+    const favList = await api<{ favorites: Array<{ id: number }> }>('/api/customer/favorites', { token: custAToken });
+    assert.equal(favList.status, 200);
+    assert.equal(favList.data.favorites.some((s) => s.id === merchReg.data.store.id), true);
+
+    const favRemove = await api<{ isFavorite: boolean }>(`/api/customer/favorites/${merchReg.data.store.id}`, {
+      method: 'POST',
+      token: custAToken,
+    });
+    assert.equal(favRemove.status, 200);
+    assert.equal(favRemove.data.isFavorite, false);
+
+    // Per-order chat isolation check: Customer B CANNOT access Customer A's order messages
+    assert.equal((await api(`/api/orders/${orderId}/messages`, { token: custBToken })).status, 403);
+    assert.equal(
+      (await api(`/api/orders/${orderId}/messages`, {
+        method: 'POST',
+        token: custAToken,
+        body: { message: 'مرحباً أيها المندوب' },
+      })).status,
+      201,
+    );
+    assert.equal(
+      (await api(`/api/orders/${orderId}/messages`, {
+        method: 'POST',
+        token: drvToken,
+        body: { message: 'أهلاً بك، أنا في طريقي لاستلام الطلب' },
+      })).status,
+      201,
+    );
+    const chatMsgs = await api<{ messages: Array<{ message: string }> }>(`/api/orders/${orderId}/messages`, {
+      token: custAToken,
+    });
+    assert.equal(chatMsgs.status, 200);
+    assert.equal(chatMsgs.data.messages.length >= 2, true);
+
+    // Driver arrival at store milestone, pickup, arrival at customer milestone & delivery
+    assert.equal(
+      (await api(`/api/driver/orders/${orderId}/milestone`, {
+        method: 'POST',
+        token: drvToken,
+        body: { milestone: 'ARRIVED_AT_STORE' },
+      })).status,
+      200,
+    );
+    assert.equal((await api(`/api/driver/orders/${orderId}/status`, { method: 'POST', token: drvToken, body: { status: 'PICKED_UP' } })).status, 200);
+    assert.equal((await api(`/api/driver/orders/${orderId}/status`, { method: 'POST', token: drvToken, body: { status: 'ON_THE_WAY' } })).status, 200);
+    assert.equal(
+      (await api(`/api/driver/orders/${orderId}/milestone`, {
+        method: 'POST',
+        token: drvToken,
+        body: { milestone: 'ARRIVED_AT_CUSTOMER' },
+      })).status,
+      200,
+    );
+    assert.equal(
+      (await api(`/api/driver/orders/${orderId}/status`, {
+        method: 'POST',
+        token: drvToken,
+        body: {
+          status: 'DELIVERED',
+          deliveryOtp: order1.data.order.deliveryOtpCode,
+          proofOfDeliveryUrl: goodUpload.data.fileUrl,
+        },
+      })).status,
+      200,
+    );
+
+    // Duplicate completion attempt must fail cleanly & never double-credit driver wallet
+    const dupDeliver = await api(`/api/driver/orders/${orderId}/status`, {
+      method: 'POST',
+      token: drvToken,
+      body: { status: 'DELIVERED', deliveryOtp: order1.data.order.deliveryOtpCode },
+    });
+    assert.equal(dupDeliver.status, 400);
+
+    const drvEarnings = await api<{
+      totalDeliveries: number;
+      todayEarnings: number;
+      weekEarnings: number;
+      monthEarnings: number;
+      avgDeliveryMinutes: number;
+    }>('/api/driver/earnings', { token: drvToken });
+    assert.equal(drvEarnings.status, 200);
+    assert.equal(drvEarnings.data.totalDeliveries, 1);
+    assert.ok(drvEarnings.data.todayEarnings > 0);
+    assert.ok(drvEarnings.data.weekEarnings >= drvEarnings.data.todayEarnings);
+    assert.ok(drvEarnings.data.monthEarnings >= drvEarnings.data.todayEarnings);
+    assert.ok(drvEarnings.data.avgDeliveryMinutes >= 1);
+
+    const drvWalletRows = await db.select().from(wallets).where(eq(wallets.userId, drvReg.data.user.id)).limit(1);
+    assert.ok(drvWalletRows[0]);
+    const earnTxs = await db
+      .select()
+      .from(walletTransactions)
+      .where(eq(walletTransactions.walletId, drvWalletRows[0].id));
+    assert.equal(earnTxs.filter((t) => t.type === 'EARNING' && t.referenceId === order1.data.order.orderNumber).length, 1);
+
+    const merchCsv = await api('/api/merchant/finance?format=csv', { token: merchToken });
+    assert.equal(merchCsv.status, 200);
+    assert.ok(merchCsv.text?.includes('OrderNumber'));
+
+    // Customer submits delivered order review + Merchant & Admin dashboards respond cleanly
+    const reviewRes = await api<{ review: { id: number; merchantRating: number } }>(
+      `/api/customer/orders/${orderId}/review`,
+      {
+        method: 'POST',
+        token: custAToken,
+        body: { merchantRating: 5, courierRating: 5, comment: 'توصيل سريع وممتاز' },
+      },
+    );
+    assert.equal(reviewRes.status, 201);
+    assert.equal(reviewRes.data.review.merchantRating, 5);
+
+    const merchStoreRes = await api<{ store: { id: number } }>('/api/merchant/my-store', { token: merchToken });
+    assert.equal(merchStoreRes.status, 200);
+    assert.equal(merchStoreRes.data.store.id, merchReg.data.store.id);
+
+    const opsDashRes = await api<{ summary: unknown }>('/api/admin/dashboard', { token: adminToken });
+    assert.equal(opsDashRes.status, 200);
+
+    // Offer rejection reason logging test on a fresh READY order
+    const offerRejectOrderRes = await api<{ order: { id: number } }>('/api/customer/orders', {
+      method: 'POST',
+      token: custAToken,
+      body: {
+        storeId: merchReg.data.store.id,
+        addressId,
+        paymentMethod: 'COD',
+        items: [{ productId, quantity: 1 }],
+      },
+    });
+    assert.equal(offerRejectOrderRes.status, 201);
+    const rejOfferOrderId = offerRejectOrderRes.data.order.id;
+    createdOrderIds.push(rejOfferOrderId);
+    assert.equal((await api(`/api/merchant/orders/${rejOfferOrderId}/accept`, { method: 'POST', token: merchToken, body: { prepMinutes: 10 } })).status, 200);
+    assert.equal((await api(`/api/merchant/orders/${rejOfferOrderId}/preparing`, { method: 'POST', token: merchToken })).status, 200);
+    assert.equal((await api(`/api/merchant/orders/${rejOfferOrderId}/ready`, { method: 'POST', token: merchToken })).status, 200);
+    const rejOffersRes = await api<{ offers: Array<{ id: number; orderId: number }> }>('/api/driver/offers', { token: drvToken });
+    const offerToReject = rejOffersRes.data.offers.find((o) => o.orderId === rejOfferOrderId);
+    assert.ok(offerToReject, 'Driver should receive offer for rejection test');
+    const rejExec = await api<{ ok: boolean }>(`/api/driver/offers/${offerToReject.id}/reject`, {
+      method: 'POST',
+      token: drvToken,
+      body: { reason: 'Traffic closure test' },
+    });
+    assert.equal(rejExec.status, 200);
+    assert.equal(rejExec.data.ok, true);
+
+    // Verify PUT /api/admin/settings and PUT /api/sysadmin/versions round-trip cleanly
+    const curSettings = await api<{ settings?: Record<string, unknown> }>('/api/admin/settings', { token: adminToken });
+    assert.equal(curSettings.status, 200);
+    assert.equal(
+      (await api('/api/admin/settings', {
+        method: 'PUT',
+        token: adminToken,
+        body: curSettings.data.settings || { baseDeliveryFee: 500 },
+      })).status,
+      200,
+    );
+    if (siteCfg.data.appVersions) {
+      assert.equal(
+        (await api('/api/sysadmin/versions', {
+          method: 'PUT',
+          token: adminToken,
+          body: siteCfg.data.appVersions,
+        })).status,
+        200,
+      );
+    }
+
+    // 8. Authenticated Customer Support Ticket & Public Contact Inquiry -> Admin Ticket Reply
+    const custTicket = await api<{ ticket: { id: number } }>('/api/support/tickets', {
+      method: 'POST',
+      token: custAToken,
+      body: {
+        subject: 'استفسار طلب',
+        message: 'هل يمكن تعديل ملاحظة الطلب؟',
+        priority: 'HIGH',
+      },
+    });
+    assert.equal(custTicket.status, 201);
+    createdTicketIds.push(custTicket.data.ticket.id);
+
+    assert.equal(
+      (await api(`/api/admin/tickets/${custTicket.data.ticket.id}/reply`, {
+        method: 'POST',
+        token: adminToken,
+        body: { reply: 'تم تحديث الملاحظة وإبلاغ المندوب', status: 'RESOLVED' },
+      })).status,
+      200,
+    );
+    const myTickets = await api<{ tickets: Array<{ id: number; status: string; adminReply?: string }> }>(
+      '/api/support/tickets',
+      { token: custAToken },
+    );
+    assert.equal(myTickets.status, 200);
+    assert.equal(
+      myTickets.data.tickets.some(
+        (tk) => tk.id === custTicket.data.ticket.id && tk.status === 'RESOLVED' && Boolean(tk.adminReply),
+      ),
+      true,
+    );
+
+    const pubContact = await api<{ ticket: { id: number } }>('/api/public/contact', {
+      method: 'POST',
+      body: {
+        contactName: 'زائر اختبار',
+        contactEmail: `visitor-${suffix}@mawasil.test`,
+        subject: 'استفسار شراكة',
+        message: 'نرغب في الانضمام من مدينة عدن',
+      },
+    });
+    assert.equal(pubContact.status, 201);
+    createdTicketIds.push(pubContact.data.ticket.id);
+
+    assert.equal(
+      (await api(`/api/admin/tickets/${pubContact.data.ticket.id}/reply`, {
+        method: 'POST',
+        token: adminToken,
+        body: { reply: 'مرحباً بكم، تفضلوا بالتسجيل في بوابة التاجر', status: 'RESOLVED' },
+      })).status,
+      200,
+    );
+
+    // 9. System Admin Overview, Backup SHA-256 & Maintenance Mode 503 Guard
+    const sysOv = await api<{ database: { connected: boolean }; server: { rssMb: number } }>('/api/sysadmin/overview', {
+      token: adminToken,
+    });
+    assert.equal(sysOv.status, 200);
+    assert.equal(sysOv.data.database.connected, true);
+
+    const backupRes = await api<{ backup: { id: number; checksum: string }; snapshot: unknown }>('/api/sysadmin/backups/create', {
+      method: 'POST',
+      token: adminToken,
+    });
+    assert.equal(backupRes.status, 201);
+    createdBackupIds.push(backupRes.data.backup.id);
+
+    const verifyBackup = await api<{ valid: boolean }>('/api/sysadmin/backups/verify', {
+      method: 'POST',
+      token: adminToken,
+      body: { snapshot: backupRes.data.snapshot, expectedChecksum: backupRes.data.backup.checksum },
+    });
+    assert.equal(verifyBackup.status, 200);
+    assert.equal(verifyBackup.data.valid, true);
+
+    assert.equal(
+      (await api('/api/sysadmin/maintenance', { method: 'POST', token: adminToken, body: { enabled: true } })).status,
+      200,
+    );
+    const blockedCheckout = await api('/api/customer/orders', {
+      method: 'POST',
+      token: custAToken,
+      body: { storeId: merchReg.data.store.id, items: [{ productId, quantity: 1 }] },
+    });
+    assert.equal(blockedCheckout.status, 503, 'Maintenance mode must return 503 on customer order creation');
+    assert.equal(
+      (await api('/api/sysadmin/maintenance', { method: 'POST', token: adminToken, body: { enabled: false } })).status,
+      200,
+    );
+
+    // 9b. Verify PENDING WALLET order cancellation automatically restores Wallet balance & Product stock
+    const walletBeforeCancel = await api<{ wallet: { balance: string } }>('/api/customer/wallet', { token: custAToken });
+    const balBefore = Number(walletBeforeCancel.data.wallet.balance);
+    const cancelOrderRes = await api<{ order: { id: number; totalAmount: string } }>('/api/customer/orders', {
+      method: 'POST',
+      token: custAToken,
+      body: {
+        storeId: merchReg.data.store.id,
+        addressId,
+        paymentMethod: 'WALLET',
+        items: [{ productId, quantity: 1 }],
+      },
+    });
+    assert.equal(cancelOrderRes.status, 201);
+    createdOrderIds.push(cancelOrderRes.data.order.id);
+    const cancelExec = await api<{ order: { status: string; paymentStatus: string } }>(
+      `/api/customer/orders/${cancelOrderRes.data.order.id}/cancel`,
+      { method: 'POST', token: custAToken },
+    );
+    assert.equal(cancelExec.status, 200);
+    assert.equal(cancelExec.data.order.status, 'CANCELLED');
+    assert.equal(cancelExec.data.order.paymentStatus, 'REFUNDED');
+    const walletAfterCancel = await api<{ wallet: { balance: string } }>('/api/customer/wallet', { token: custAToken });
+    assert.equal(Number(walletAfterCancel.data.wallet.balance), balBefore, 'Wallet balance must be fully reimbursed on PENDING cancel');
+
+    // 9c. Verify Merchant REJECT on WALLET order automatically refunds Customer Wallet
+    const rejectOrderRes = await api<{ order: { id: number } }>('/api/customer/orders', {
+      method: 'POST',
+      token: custAToken,
+      body: {
+        storeId: merchReg.data.store.id,
+        addressId,
+        paymentMethod: 'WALLET',
+        items: [{ productId, quantity: 1 }],
+      },
+    });
+    assert.equal(rejectOrderRes.status, 201);
+    createdOrderIds.push(rejectOrderRes.data.order.id);
+    const rejectExec = await api<{ order: { status: string; paymentStatus: string } }>(
+      `/api/merchant/orders/${rejectOrderRes.data.order.id}/reject`,
+      { method: 'POST', token: merchToken, body: { reason: 'Out of stock test' } },
+    );
+    assert.equal(rejectExec.status, 200);
+    assert.equal(rejectExec.data.order.status, 'REJECTED');
+    assert.equal(rejectExec.data.order.paymentStatus, 'REFUNDED');
+    const walletAfterReject = await api<{ wallet: { balance: string } }>('/api/customer/wallet', { token: custAToken });
+    assert.equal(Number(walletAfterReject.data.wallet.balance), balBefore, 'Wallet balance must be fully reimbursed on Merchant Reject');
+
+    // 10. Session Revocation Test + WS Isolation Verification
+    await new Promise((r) => setTimeout(r, 150));
+    assert.ok(adminWsEvents.some((e) => e.event === 'order:created' && e.payload.orderId === orderId));
+    assert.equal(
+      custBWsEvents.some((e) => e.event === 'order:message_created' && e.payload.orderId === orderId),
+      false,
+      'Customer B WS must NEVER receive Customer A order chat events',
+    );
+
+    const custSessions = await api<{ sessions: Array<{ id: number; revokedAt: string | null }> }>('/api/auth/sessions', {
+      token: custBToken,
+    });
+    assert.equal(custSessions.status, 200);
+    const activeSess = custSessions.data.sessions.find((s) => !s.revokedAt);
+    assert.ok(activeSess);
+    assert.equal(
+      (await api(`/api/auth/sessions/${activeSess.id}/revoke`, { method: 'POST', token: custBToken })).status,
+      200,
+    );
+    assert.equal((await api('/api/customer/orders', { token: custBToken })).status, 401, 'Revoked session must fail with 401 immediately');
+  } finally {
+    wsAdmin?.close();
+    wsCustB?.close();
+    // Ensure maintenance mode is disabled & clear FK reference to ephemeral test admin user
+    await db
+      .insert(platformSettings)
+      .values({ key: 'maintenance_mode', valueJson: { enabled: false }, updatedByUserId: null, updatedAt: new Date() })
+      .onConflictDoUpdate({
+        target: platformSettings.key,
+        set: { valueJson: { enabled: false }, updatedByUserId: null, updatedAt: new Date() },
+      })
+      .catch(() => {});
+
+    for (const fname of createdUploadFiles) {
+      await fs.unlink(path.resolve(process.cwd(), 'uploads', fname)).catch(() => {});
+    }
+    if (createdBackupIds.length > 0) await db.delete(systemBackups).where(inArray(systemBackups.id, createdBackupIds));
+    if (createdDocIds.length > 0) await db.delete(documents).where(inArray(documents.id, createdDocIds));
+    if (createdTicketIds.length > 0) await db.delete(supportTickets).where(inArray(supportTickets.id, createdTicketIds));
+    if (createdCouponCodes.length > 0) await db.delete(coupons).where(inArray(coupons.code, createdCouponCodes));
+    if (createdOrderIds.length > 0) {
+      await db.delete(orderMessages).where(inArray(orderMessages.orderId, createdOrderIds));
+      await db.delete(reviews).where(inArray(reviews.orderId, createdOrderIds));
+      await db.delete(driverAssignments).where(inArray(driverAssignments.orderId, createdOrderIds));
+      await db.delete(driverLocations).where(inArray(driverLocations.orderId, createdOrderIds));
+      await db.delete(statusHistory).where(inArray(statusHistory.orderId, createdOrderIds));
+      await db.delete(payments).where(inArray(payments.orderId, createdOrderIds));
+      await db.delete(commissions).where(inArray(commissions.orderId, createdOrderIds));
+      await db.delete(orderItems).where(inArray(orderItems.orderId, createdOrderIds));
+      await db.delete(orders).where(inArray(orders.id, createdOrderIds));
+    }
+    if (createdDriverIds.length > 0) {
+      await db.delete(driverLocations).where(inArray(driverLocations.driverId, createdDriverIds));
+      await db.delete(drivers).where(inArray(drivers.id, createdDriverIds));
+    }
+    if (createdStoreIds.length > 0) {
+      await db.delete(products).where(inArray(products.storeId, createdStoreIds));
+      await db.delete(categories).where(inArray(categories.storeId, createdStoreIds));
+      await db.delete(stores).where(inArray(stores.id, createdStoreIds));
+    }
+    if (createdMerchantIds.length > 0) await db.delete(merchants).where(inArray(merchants.id, createdMerchantIds));
+    if (createdCustomerIds.length > 0) {
+      await db.delete(favorites).where(inArray(favorites.customerId, createdCustomerIds));
+      await db.delete(addresses).where(inArray(addresses.customerId, createdCustomerIds));
+      await db.delete(customers).where(inArray(customers.id, createdCustomerIds));
+    }
+    if (createdUserIds.length > 0) {
+      const userWallets = await db.select({ id: wallets.id }).from(wallets).where(inArray(wallets.userId, createdUserIds));
+      if (userWallets.length > 0) {
+        await db.delete(walletTransactions).where(inArray(walletTransactions.walletId, userWallets.map((w) => w.id)));
+        await db.delete(wallets).where(inArray(wallets.userId, createdUserIds));
+      }
+      await db
+        .update(platformSettings)
+        .set({ updatedByUserId: null })
+        .where(inArray(platformSettings.updatedByUserId, createdUserIds));
+      await db
+        .update(supportTickets)
+        .set({ repliedByUserId: null })
+        .where(inArray(supportTickets.repliedByUserId, createdUserIds));
+      await db.delete(supportTickets).where(inArray(supportTickets.userId, createdUserIds));
+      await db.delete(biometricCredentials).where(inArray(biometricCredentials.userId, createdUserIds));
+      await db.delete(uploads).where(inArray(uploads.ownerUserId, createdUserIds));
+      await db.delete(sessions).where(inArray(sessions.userId, createdUserIds));
+      await db.delete(notifications).where(inArray(notifications.userId, createdUserIds));
+      await db.delete(auditLogs).where(inArray(auditLogs.actorUserId, createdUserIds));
+      await db.delete(users).where(inArray(users.id, createdUserIds));
+    }
+    await db.delete(loginAttempts).where(inArray(loginAttempts.email, [
+      `e2e-sysadmin-${suffix}@mawasil.test`,
+      `e2e-ops-${suffix}@mawasil.test`,
+      `e2e-merch-${suffix}@mawasil.test`,
+      `e2e-drv-${suffix}@mawasil.test`,
+      `e2e-cust-a-${suffix}@mawasil.test`,
+      `e2e-cust-b-${suffix}@mawasil.test`,
+    ])).catch(() => {});
+    await createPool()?.end();
+  }
+});
