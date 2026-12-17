@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 
-export const PRODUCTION_API_URL = 'https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app';
+export const PRODUCTION_API_URL = 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio';
 
 const TOKEN_KEY = 'mawasil_driver_session_token';
 const USER_CACHE_KEY = 'mawasil_driver_user_cache';
@@ -32,7 +32,7 @@ export function getApiBaseUrl(): string {
     if (window.location.origin.includes('localhost') || window.location.origin.includes('127.0.0.1')) {
       return 'http://localhost:3000';
     }
-    if (window.location.origin.includes('run.app')) {
+    if (window.location.origin.includes('run.app') || window.location.origin.includes('.ai.studio')) {
       return window.location.origin.replace(/\/+$/, '');
     }
   }

@@ -27,6 +27,8 @@ async function startServer() {
       origin.startsWith('http://127.0.0.1:') ||
       origin === 'capacitor://localhost' ||
       origin.startsWith('file://') ||
+      origin === 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio' ||
+      /^https:\/\/[a-z0-9-]+\.ai\.studio$/i.test(origin) ||
       /^https:\/\/ais-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i.test(origin);
 
     if (isAllowed) {

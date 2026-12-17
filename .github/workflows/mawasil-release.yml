@@ -113,7 +113,7 @@ jobs:
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app' }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio' }}
         run: npx expo prebuild --platform android --clean --no-install
 
       - name: Assemble Customer Release APK
@@ -121,7 +121,7 @@ jobs:
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app' }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio' }}
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
@@ -183,7 +183,7 @@ jobs:
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app' }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio' }}
         run: |
           npx tsc --noEmit
           npx expo export --platform ios
@@ -193,7 +193,7 @@ jobs:
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app' }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio' }}
         run: npx expo prebuild --platform ios --clean --no-install
 
       - name: Install CocoaPods dependencies (Customer)
@@ -204,7 +204,7 @@ jobs:
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app' }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio' }}
           IOS_CERT_B64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
           IOS_CERT_PASS: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
           IOS_PROFILE_B64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
@@ -287,7 +287,7 @@ jobs:
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app' }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio' }}
         run: npx expo prebuild --platform android --clean --no-install
 
       - name: Assemble Driver Release APK
@@ -295,7 +295,7 @@ jobs:
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app' }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio' }}
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
@@ -357,7 +357,7 @@ jobs:
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app' }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio' }}
         run: |
           npx tsc --noEmit
           npx expo export --platform ios
@@ -367,7 +367,7 @@ jobs:
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app' }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio' }}
         run: npx expo prebuild --platform ios --clean --no-install
 
       - name: Install CocoaPods dependencies (Driver)
@@ -378,7 +378,7 @@ jobs:
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app' }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio' }}
           IOS_CERT_B64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
           IOS_CERT_PASS: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
           IOS_PROFILE_B64: ${{ secrets.IOS_DRIVER_PROVISION_PROFILE_BASE64 || secrets.IOS_PROVISION_PROFILE_BASE64 }}

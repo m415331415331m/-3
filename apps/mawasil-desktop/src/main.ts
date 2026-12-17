@@ -12,7 +12,7 @@ function getConfigPath(): string {
 
 function getDefaultServerUrl(): string {
   return app.isPackaged
-    ? 'https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app'
+    ? 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio'
     : 'http://localhost:3000';
 }
 

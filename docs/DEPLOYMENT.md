@@ -8,7 +8,7 @@ npm run start
 ```
 Runs Express + Vite SPA + WebSocket hub on port `3000` (`0.0.0.0:3000`).
 Configured production base URL for standalone mobile/desktop clients:
-`https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app`
+`https://mawasil-ultimate-enterprise-ecosystem.ai.studio`
 
 ## 2. Database Schema Sync
 Configure `SQL_HOST`, `SQL_USER`, `SQL_PASSWORD`, `SQL_ADMIN_USER`, `SQL_ADMIN_PASSWORD`, `SQL_DB_NAME` and run:
