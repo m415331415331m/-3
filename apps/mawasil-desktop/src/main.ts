@@ -12,7 +12,7 @@ function getConfigPath(): string {
 
 function getDefaultServerUrl(): string {
   return app.isPackaged
-    ? 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app'
+    ? 'https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app'
     : 'http://localhost:3000';
 }
 

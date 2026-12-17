@@ -29,21 +29,16 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: '1.4.5'
-
-      - name: Install root dependencies from bun.lock
-        run: bun install --frozen-lockfile
+      - name: Install root dependencies
+        run: npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps
 
       - name: TypeScript & Lint verification
-        run: bun run lint
+        run: npm run lint
 
       - name: Run core unit tests & generate TEST_REPORT.md
         run: |
           set -o pipefail
-          bun x tsx --test src/core/*.test.ts src/server/*.test.ts | tee unit-test-output.txt
+          npx tsx --test src/core/*.test.ts src/server/*.test.ts | tee unit-test-output.txt
           {
             echo "# MAWASIL GOLD — CI Verification & Test Report"
             echo ""
@@ -52,7 +47,7 @@ jobs:
             echo "- Date (UTC): \`$(date -u '+%Y-%m-%d %H:%M:%SZ')\`"
             echo ""
             echo "## TypeScript & Production Web Build"
-            echo "- \`bun run lint\` (\`tsc --noEmit\`): PASSED"
+            echo "- \`npm run lint\` (\`tsc --noEmit\`): PASSED"
             echo ""
             echo "## Core Engine Unit Tests (\`src/core/*.test.ts & src/server/*.test.ts\`)"
             echo '```text'
@@ -61,12 +56,12 @@ jobs:
           } > TEST_REPORT.md
 
       - name: Build production web bundle
-        run: bun run build
+        run: npm run build
 
       - name: Package MAWASIL-Web-Production archive
         run: |
           mkdir -p web-stage/MAWASIL-Web-Production/src
-          cp -r dist server.ts package.json bun.lock web-stage/MAWASIL-Web-Production/
+          cp -r dist server.ts package.json web-stage/MAWASIL-Web-Production/
           cp -r public web-stage/MAWASIL-Web-Production/ 2>/dev/null || true
           cp -r src/server src/db src/core src/middleware src/lib web-stage/MAWASIL-Web-Production/src/
           tar -C web-stage -czf MAWASIL-Web-Production.tar.gz MAWASIL-Web-Production
@@ -118,7 +113,7 @@ jobs:
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app' }}
         run: npx expo prebuild --platform android --clean --no-install
 
       - name: Assemble Customer Release APK
@@ -126,7 +121,7 @@ jobs:
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app' }}
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
@@ -188,7 +183,7 @@ jobs:
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app' }}
         run: |
           npx tsc --noEmit
           npx expo export --platform ios
@@ -198,7 +193,7 @@ jobs:
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app' }}
         run: npx expo prebuild --platform ios --clean --no-install
 
       - name: Install CocoaPods dependencies (Customer)
@@ -209,7 +204,7 @@ jobs:
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app' }}
           IOS_CERT_B64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
           IOS_CERT_PASS: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
           IOS_PROFILE_B64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
@@ -292,7 +287,7 @@ jobs:
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app' }}
         run: npx expo prebuild --platform android --clean --no-install
 
       - name: Assemble Driver Release APK
@@ -300,7 +295,7 @@ jobs:
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app' }}
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
@@ -362,7 +357,7 @@ jobs:
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app' }}
         run: |
           npx tsc --noEmit
           npx expo export --platform ios
@@ -372,7 +367,7 @@ jobs:
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app' }}
         run: npx expo prebuild --platform ios --clean --no-install
 
       - name: Install CocoaPods dependencies (Driver)
@@ -383,7 +378,7 @@ jobs:
         env:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
-          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app' }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app' }}
           IOS_CERT_B64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
           IOS_CERT_PASS: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
           IOS_PROFILE_B64: ${{ secrets.IOS_DRIVER_PROVISION_PROFILE_BASE64 || secrets.IOS_PROVISION_PROFILE_BASE64 }}

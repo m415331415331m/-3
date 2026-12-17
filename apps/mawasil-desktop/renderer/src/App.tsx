@@ -9,13 +9,13 @@ import { DesktopAuthUser, Lang, SiteConfigDto } from './types';
 function resolveDefaultServerUrl(): string {
   if (typeof window !== 'undefined') {
     if (window.location.protocol === 'file:') {
-      return 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app';
+      return 'https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app';
     }
     if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
       return 'http://localhost:3000';
     }
   }
-  return 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app';
+  return 'https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app';
 }
 
 export default function DesktopApp() {

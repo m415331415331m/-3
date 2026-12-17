@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 
-export const PRODUCTION_API_URL = 'https://ais-pre-bns6clqru4gurcnhxua6zd-627808762809.europe-west3.run.app';
+export const PRODUCTION_API_URL = 'https://ais-pre-mpkdho5ekpo3a7mxktk2ek-1045972115539.europe-west2.run.app';
 
 const TOKEN_KEY = 'mawasil_customer_session_token';
 const USER_CACHE_KEY = 'mawasil_customer_user_cache';
