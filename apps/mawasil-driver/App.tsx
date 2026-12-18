@@ -1,16 +1,27 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, I18nManager, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, I18nManager, Pressable, StyleSheet, Text } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { apiRequest, getCachedUser, getStoredToken, setCachedUser, setStoredToken } from './src/api/client';
+import {
+  apiRequest,
+  getCachedUser,
+  getStoredLang,
+  getStoredTheme,
+  getStoredToken,
+  setCachedUser,
+  setStoredLang,
+  setStoredTheme,
+  setStoredToken,
+} from './src/api/client';
 import { AuthGate } from './src/screens/AuthGate';
 import { DriverPendingScreen } from './src/screens/DriverPendingScreen';
 import { DriverWorkspace } from './src/screens/DriverWorkspace';
 import { stopDriverBackgroundLocation } from './src/services/backgroundLocation';
-import { COLORS } from './src/theme';
+import { COLORS, type ThemeMode } from './src/theme';
 import type { AuthUser, DeliveryZone, DriverProfile } from './src/types';
 
 export default function App() {
   const [lang, setLang] = useState<'ar' | 'en'>('ar');
+  const [themeMode, setThemeMode] = useState<ThemeMode>('dark');
   const [booting, setBooting] = useState(true);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [driver, setDriver] = useState<DriverProfile | null>(null);
@@ -30,7 +41,16 @@ export default function App() {
     let mounted = true;
     (async () => {
       try {
-        const [token, cached] = await Promise.all([getStoredToken(), getCachedUser<AuthUser>()]);
+        const [savedLang, savedTheme, token, cached] = await Promise.all([
+          getStoredLang(),
+          getStoredTheme(),
+          getStoredToken(),
+          getCachedUser<AuthUser>(),
+        ]);
+        if (mounted) {
+          setLang(savedLang);
+          setThemeMode(savedTheme);
+        }
         if (cached && cached.roleCode === 'DRIVER' && token && mounted) {
           setUser(cached);
         }
@@ -61,6 +81,22 @@ export default function App() {
     };
   }, [loadDriverProfile]);
 
+  const toggleLang = () => {
+    setLang((prev) => {
+      const next = prev === 'ar' ? 'en' : 'ar';
+      setStoredLang(next).catch(() => {});
+      return next;
+    });
+  };
+
+  const toggleTheme = () => {
+    setThemeMode((prev) => {
+      const next = prev === 'dark' ? 'light' : 'dark';
+      setStoredTheme(next).catch(() => {});
+      return next;
+    });
+  };
+
   const handleAuthenticated = async (u: AuthUser, initialDriver?: DriverProfile | null) => {
     setUser(u);
     if (initialDriver) {
@@ -88,12 +124,14 @@ export default function App() {
       {booting ? (
         <SafeAreaView style={styles.bootWrap} edges={['top', 'bottom', 'left', 'right']}>
           <ActivityIndicator size="large" color={COLORS.gold} />
-          <Text style={styles.bootText}>MAWASIL DRIVER · جاري التحميل...</Text>
+          <Text style={styles.bootText}>وِصَال للمندوب | WESAL · جاري التحميل...</Text>
         </SafeAreaView>
       ) : !user ? (
         <AuthGate
           lang={lang}
-          onToggleLang={() => setLang((l) => (l === 'ar' ? 'en' : 'ar'))}
+          themeMode={themeMode}
+          onToggleLang={toggleLang}
+          onToggleTheme={toggleTheme}
           onAuthenticated={handleAuthenticated}
           zones={zones}
         />
@@ -113,7 +151,9 @@ export default function App() {
           user={user}
           driver={driver}
           lang={lang}
-          onToggleLang={() => setLang((l) => (l === 'ar' ? 'en' : 'ar'))}
+          themeMode={themeMode}
+          onToggleLang={toggleLang}
+          onToggleTheme={toggleTheme}
           onRefreshProfile={loadDriverProfile}
           onLogout={handleLogout}
         />
@@ -122,8 +162,11 @@ export default function App() {
           user={user}
           driver={driver}
           lang={lang}
-          onToggleLang={() => setLang((l) => (l === 'ar' ? 'en' : 'ar'))}
+          themeMode={themeMode}
+          onToggleLang={toggleLang}
+          onToggleTheme={toggleTheme}
           onDriverUpdated={setDriver}
+          onUserUpdated={setUser}
           onLogout={handleLogout}
         />
       )}

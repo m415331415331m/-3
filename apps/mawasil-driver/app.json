@@ -1,11 +1,11 @@
 {
   "expo": {
-    "name": "MAWASIL Driver",
+    "name": "وِصَال للمندوب | WESAL",
     "slug": "mawasil-driver",
     "version": "2.2.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "dark",
+    "userInterfaceStyle": "automatic",
     "scheme": "mawasildriver",
     "splash": {
       "image": "./assets/splash-icon.png",
@@ -17,11 +17,11 @@
       "bundleIdentifier": "com.mawasil.driver",
       "buildNumber": "4",
       "infoPlist": {
-        "NSLocationWhenInUseUsageDescription": "مطلوب لتحديد موقع المندوب وتوجيه الطلبات القريبة في تطبيق مواصل للمندوبين.",
-        "NSLocationAlwaysAndWhenInUseUsageDescription": "مطلوب لتتبع مسار التوصيل في الخلفية وإبلاغ العميل بوصول الطلب لحظياً.",
-        "NSFaceIDUsageDescription": "لتسجيل الدخول السريع واستعادة كلمة المرور باستخدام بصمة الوجه أو الإصبع.",
-        "NSCameraUsageDescription": "لتصوير إثبات التسليم ووثائق التوثيق المطلوبة.",
-        "NSPhotoLibraryUsageDescription": "لاختيار صور الهوية ورخصة القيادة وإثباتات التسليم.",
+        "NSLocationWhenInUseUsageDescription": "مطلوب لتحديد موقع المندوب وتوجيه الطلبات القريبة في تطبيق وِصَال للمندوب.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "مطلوب لتتبع مسار التوصيل في الخلفية وإبلاغ العميل بوصول الطلب لحظياً في وِصَال.",
+        "NSFaceIDUsageDescription": "لتسجيل الدخول السريع وتأكيد الإجراءات الحساسة بالبصمة في وِصَال للمندوب.",
+        "NSCameraUsageDescription": "لتصوير إثبات الاستلام والتسليم ووثائق التوثيق المطلوبة.",
+        "NSPhotoLibraryUsageDescription": "لاختيار صور الهوية ورخصة القيادة وإثباتات الاستلام والتسليم.",
         "UIBackgroundModes": ["location", "fetch"],
         "ITSAppUsesNonExemptEncryption": false
       }
@@ -55,13 +55,13 @@
       [
         "expo-local-authentication",
         {
-          "faceIDPermission": "اسمح لتطبيق مواصل للمندوبين باستخدام بصمة الوجه والإصبع لتسجيل الدخول الآمن."
+          "faceIDPermission": "اسمح لتطبيق وِصَال للمندوب باستخدام بصمة الوجه والإصبع لتسجيل الدخول الآمن."
         }
       ],
       [
         "expo-location",
         {
-          "locationAlwaysAndWhenInUsePermission": "اسمح لتطبيق مواصل للمندوبين بالوصول الدائم للموقع لتتبع رحلة التوصيل.",
+          "locationAlwaysAndWhenInUsePermission": "اسمح لتطبيق وِصَال للمندوب بالوصول الدائم للموقع لتتبع رحلة التوصيل.",
           "isIosBackgroundLocationEnabled": true,
           "isAndroidBackgroundLocationEnabled": true
         }

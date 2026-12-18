@@ -5,13 +5,27 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="MAWASIL GOLD" />
-    <title>مواصل | MAWASIL — منظومة التوصيل والتجارة الذكية</title>
-    <meta name="description" content="منظومة مواصل المتكاملة للتوصيل التجاري وإدارة المطاعم والمتاجر والمندوبين — MAWASIL Enterprise Delivery Ecosystem" />
-    <meta property="og:title" content="مواصل | MAWASIL" />
-    <meta property="og:description" content="منظومة مواصل المتكاملة للتوصيل التجاري وإدارة المطاعم والمتاجر والمندوبين" />
+    <meta name="apple-mobile-web-app-title" content="وِصَال | WESAL" />
+    <meta name="theme-color" content="#0D0E11" />
+    <title>وِصَال | WESAL — منظومة التوصيل والتجارة الذكية</title>
+    <meta name="description" content="منظومة وِصَال (WESAL) المتكاملة للتوصيل التجاري وإدارة المطاعم والمتاجر والمندوبين — أُنشئت بواسطة شركة معمري تيك البرمجيات للمهندس محمود المعمري" />
+    <meta property="og:title" content="وِصَال | WESAL" />
+    <meta property="og:description" content="منظومة وِصَال المتكاملة للتوصيل التجاري وإدارة المطاعم والمتاجر والمندوبين" />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('wesal_theme');
+          if (t === 'dark') document.documentElement.classList.add('dark');
+          var l = localStorage.getItem('wesal_lang') || localStorage.getItem('mawasil_lang');
+          if (l === 'en') {
+            document.documentElement.lang = 'en';
+            document.documentElement.dir = 'ltr';
+          }
+        } catch (e) {}
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -19,9 +33,8 @@
       rel="stylesheet"
     />
   </head>
-  <body class="bg-[#FAF9F6] text-[#121417] antialiased selection:bg-amber-200 selection:text-stone-900">
+  <body class="bg-[#FAF9F6] text-[#121417] dark:bg-[#101216] dark:text-[#F3F4F6] antialiased selection:bg-amber-200 selection:text-stone-900 transition-colors duration-200">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

@@ -1,14 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { Building2, KeyRound, Lock, ShieldCheck, Store } from 'lucide-react';
-import { ApiCallFn, DesktopAuthUser, Lang } from '../types';
+import { Building2, Globe, KeyRound, Lock, ShieldCheck, Store } from 'lucide-react';
+import { ApiCallFn, DesktopAuthUser, DesktopTheme, Lang } from '../types';
 
 interface AuthPanelProps {
   lang: Lang;
+  theme: DesktopTheme;
   apiCall: ApiCallFn;
+  onChangeLang: (lang: Lang) => void;
   onAuthenticated: (token: string, user: DesktopAuthUser) => void;
 }
 
-export function AuthPanel({ lang, apiCall, onAuthenticated }: AuthPanelProps) {
+export function AuthPanel({ lang, theme, apiCall, onChangeLang, onAuthenticated }: AuthPanelProps) {
   const isAr = lang === 'ar';
   const t = (ar: string, en: string) => (isAr ? ar : en);
 
@@ -116,41 +118,82 @@ export function AuthPanel({ lang, apiCall, onAuthenticated }: AuthPanelProps) {
     width: '100%',
     padding: '10px 12px',
     borderRadius: 8,
-    border: '1px solid #374151',
-    background: '#0D0E11',
-    color: '#FAF9F7',
+    border: `1px solid ${theme.inputBorder}`,
+    background: theme.inputBg,
+    color: theme.text,
     fontSize: 13,
     boxSizing: 'border-box',
   };
 
   return (
-    <main style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+    <main style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24, overflowY: 'auto' }}>
       <div
         style={{
           width: '100%',
-          maxWidth: 480,
-          background: '#16181D',
-          border: '1px solid #2A2D37',
+          maxWidth: 490,
+          background: theme.surface,
+          border: `1px solid ${theme.border}`,
           borderRadius: 16,
           padding: 28,
         }}
       >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, paddingBottom: 12, borderBottom: `1px solid ${theme.border}` }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: theme.textMuted }}>
+            <Globe size={14} color={theme.gold} />
+            <span>{t('لغة البرنامج:', 'App Language:')}</span>
+          </div>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button
+              type="button"
+              onClick={() => onChangeLang('ar')}
+              style={{
+                padding: '5px 12px',
+                borderRadius: 6,
+                border: `1px solid ${theme.border}`,
+                background: lang === 'ar' ? theme.accent : theme.surfaceAlt,
+                color: lang === 'ar' ? theme.accentText : theme.text,
+                fontWeight: 700,
+                fontSize: 12,
+                cursor: 'pointer',
+              }}
+            >
+              العربية
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeLang('en')}
+              style={{
+                padding: '5px 12px',
+                borderRadius: 6,
+                border: `1px solid ${theme.border}`,
+                background: lang === 'en' ? theme.accent : theme.surfaceAlt,
+                color: lang === 'en' ? theme.accentText : theme.text,
+                fontWeight: 700,
+                fontSize: 12,
+                cursor: 'pointer',
+              }}
+            >
+              English
+            </button>
+          </div>
+        </div>
+
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
-          <Building2 size={22} color="#D4AF37" />
-          <h1 style={{ margin: 0, fontSize: 20, color: '#FAF9F7' }}>
+          <Building2 size={22} color={theme.gold} />
+          <h1 style={{ margin: 0, fontSize: 20, color: theme.text }}>
             {mode === 'claim'
               ? t('تفعيل حساب المدير العام لأول مرة', 'First-Run Super Admin Activation')
               : mode === 'register-merchant'
-                ? t('تسجيل شريك تاجر جديد', 'Register Merchant Partner')
+                ? t('تسجيل شريك تاجر جديد في وِصَال', 'Register WESAL Merchant Partner')
                 : mode === 'forgot'
                   ? t('استعادة كلمة المرور', 'Reset Password')
-                  : t('دخول منصة سطح المكتب الموحدة', 'MAWASIL Desktop Sign In')}
+                  : t('دخول منظومة وِصَال المكتبية', 'WESAL Desktop Sign In')}
           </h1>
         </div>
-        <p style={{ margin: '0 0 18px', fontSize: 12, color: '#9CA3AF', lineHeight: 1.6 }}>
+        <p style={{ margin: '0 0 18px', fontSize: 12, color: theme.textMuted, lineHeight: 1.6 }}>
           {t(
-            'واجهة إدارة موحدة للتجار والمطبخ وإدارة العمليات وإدارة النظام بصلاحيات مفصولة تلقائياً حسب الحساب.',
-            'Unified workspace for Merchants, Kitchen Operations, Platform Admins, and System Administrators.',
+            'واجهة إدارة وِصَال الموحدة للتجار والمطبخ وإدارة العمليات وإدارة النظام بصلاحيات مفصولة تلقائياً حسب الحساب.',
+            'Unified WESAL workspace for Merchants, Kitchen Operations, Platform Admins, and System Administrators.',
           )}
         </p>
 
@@ -166,9 +209,9 @@ export function AuthPanel({ lang, apiCall, onAuthenticated }: AuthPanelProps) {
               minWidth: 110,
               padding: '9px 10px',
               borderRadius: 8,
-              border: '1px solid #374151',
-              background: mode === 'login' ? '#C59B27' : '#0D0E11',
-              color: mode === 'login' ? '#0D0E11' : '#D1D5DB',
+              border: `1px solid ${theme.border}`,
+              background: mode === 'login' ? theme.accent : theme.surfaceAlt,
+              color: mode === 'login' ? theme.accentText : theme.text,
               fontWeight: 700,
               fontSize: 12,
               cursor: 'pointer',
@@ -193,9 +236,9 @@ export function AuthPanel({ lang, apiCall, onAuthenticated }: AuthPanelProps) {
               minWidth: 130,
               padding: '9px 10px',
               borderRadius: 8,
-              border: '1px solid #374151',
-              background: mode === 'register-merchant' ? '#C59B27' : '#0D0E11',
-              color: mode === 'register-merchant' ? '#0D0E11' : '#D1D5DB',
+              border: `1px solid ${theme.border}`,
+              background: mode === 'register-merchant' ? theme.accent : theme.surfaceAlt,
+              color: mode === 'register-merchant' ? theme.accentText : theme.text,
               fontWeight: 700,
               fontSize: 12,
               cursor: 'pointer',
@@ -221,9 +264,9 @@ export function AuthPanel({ lang, apiCall, onAuthenticated }: AuthPanelProps) {
                 minWidth: 130,
                 padding: '9px 10px',
                 borderRadius: 8,
-                border: '1px solid #C59B27',
-                background: mode === 'claim' ? '#C59B27' : '#1B1A14',
-                color: mode === 'claim' ? '#0D0E11' : '#D4AF37',
+                border: `1px solid ${theme.gold}`,
+                background: mode === 'claim' ? theme.accent : theme.warnBg,
+                color: mode === 'claim' ? theme.accentText : theme.warnText,
                 fontWeight: 700,
                 fontSize: 12,
                 cursor: 'pointer',
@@ -240,19 +283,19 @@ export function AuthPanel({ lang, apiCall, onAuthenticated }: AuthPanelProps) {
         </div>
 
         {error && (
-          <div style={{ padding: 10, background: '#7F1D1D', color: '#FEF2F2', borderRadius: 8, fontSize: 12, marginBottom: 14 }}>
+          <div style={{ padding: 10, background: theme.dangerBg, color: theme.dangerText, borderRadius: 8, fontSize: 12, marginBottom: 14 }}>
             {error}
           </div>
         )}
         {info && (
-          <div style={{ padding: 10, background: '#064E3B', color: '#ECFDF5', borderRadius: 8, fontSize: 12, marginBottom: 14 }}>
+          <div style={{ padding: 10, background: theme.successBg, color: theme.successText, borderRadius: 8, fontSize: 12, marginBottom: 14 }}>
             {info}
           </div>
         )}
 
         {mode === 'login' && (
           <form onSubmit={handleLogin} style={{ display: 'grid', gap: 12 }}>
-            <label style={{ fontSize: 12, color: '#D1D5DB' }}>
+            <label style={{ fontSize: 12, color: theme.textMuted }}>
               {t('البريد الإلكتروني', 'Email Address')}
               <input
                 type="email"
@@ -263,7 +306,7 @@ export function AuthPanel({ lang, apiCall, onAuthenticated }: AuthPanelProps) {
                 style={{ ...inputStyle, marginTop: 6 }}
               />
             </label>
-            <label style={{ fontSize: 12, color: '#D1D5DB' }}>
+            <label style={{ fontSize: 12, color: theme.textMuted }}>
               {t('كلمة المرور', 'Password')}
               <input
                 type="password"
@@ -280,8 +323,8 @@ export function AuthPanel({ lang, apiCall, onAuthenticated }: AuthPanelProps) {
               style={{
                 padding: '12px 16px',
                 borderRadius: 8,
-                background: '#C59B27',
-                color: '#0D0E11',
+                background: theme.accent,
+                color: theme.accentText,
                 fontWeight: 700,
                 fontSize: 14,
                 border: 'none',
@@ -297,7 +340,7 @@ export function AuthPanel({ lang, apiCall, onAuthenticated }: AuthPanelProps) {
               style={{
                 background: 'transparent',
                 border: 'none',
-                color: '#9CA3AF',
+                color: theme.textMuted,
                 fontSize: 12,
                 cursor: 'pointer',
                 textAlign: 'start',
@@ -311,7 +354,7 @@ export function AuthPanel({ lang, apiCall, onAuthenticated }: AuthPanelProps) {
 
         {mode === 'claim' && (
           <form onSubmit={handleClaim} style={{ display: 'grid', gap: 12 }}>
-            <div style={{ fontSize: 12, color: '#D4AF37', background: '#1B1A14', padding: 10, borderRadius: 8, border: '1px solid #C59B27' }}>
+            <div style={{ fontSize: 12, color: theme.warnText, background: theme.warnBg, padding: 10, borderRadius: 8, border: `1px solid ${theme.gold}` }}>
               {t('حساب المدير العام المبدئي:', 'Initial Super Admin:')} <strong>{defaultAdminEmail}</strong>
             </div>
             <input
@@ -335,8 +378,8 @@ export function AuthPanel({ lang, apiCall, onAuthenticated }: AuthPanelProps) {
               style={{
                 padding: '12px 16px',
                 borderRadius: 8,
-                background: '#C59B27',
-                color: '#0D0E11',
+                background: theme.accent,
+                color: theme.accentText,
                 fontWeight: 700,
                 fontSize: 14,
                 border: 'none',
@@ -430,8 +473,8 @@ export function AuthPanel({ lang, apiCall, onAuthenticated }: AuthPanelProps) {
               style={{
                 padding: '12px 16px',
                 borderRadius: 8,
-                background: '#C59B27',
-                color: '#0D0E11',
+                background: theme.accent,
+                color: theme.accentText,
                 fontWeight: 700,
                 fontSize: 13,
                 border: 'none',
@@ -465,7 +508,7 @@ export function AuthPanel({ lang, apiCall, onAuthenticated }: AuthPanelProps) {
                   setError((err as Error).message);
                 }
               }}
-              style={{ padding: 10, borderRadius: 8, background: '#262932', color: '#FAF9F7', border: '1px solid #374151', cursor: 'pointer', fontSize: 12 }}
+              style={{ padding: 10, borderRadius: 8, background: theme.surfaceAlt, color: theme.text, border: `1px solid ${theme.border}`, cursor: 'pointer', fontSize: 12 }}
             >
               <KeyRound size={14} style={{ verticalAlign: 'middle', marginInlineEnd: 6 }} />
               {t('طلب رمز استعادة', 'Request Reset Token')}
@@ -499,7 +542,7 @@ export function AuthPanel({ lang, apiCall, onAuthenticated }: AuthPanelProps) {
                   setError((err as Error).message);
                 }
               }}
-              style={{ padding: 11, borderRadius: 8, background: '#C59B27', color: '#0D0E11', fontWeight: 700, border: 'none', cursor: 'pointer' }}
+              style={{ padding: 11, borderRadius: 8, background: theme.accent, color: theme.accentText, fontWeight: 700, border: 'none', cursor: 'pointer' }}
             >
               {t('تأكيد تعيين كلمة المرور', 'Confirm New Password')}
             </button>

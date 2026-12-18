@@ -58,6 +58,9 @@ export const users = pgTable(
       .references(() => roles.id),
     preferredLang: text('preferred_lang').notNull().default('ar'),
     avatarUrl: text('avatar_url').default(''),
+    payoutBankName: text('payout_bank_name').default(''),
+    payoutAccountNumber: text('payout_account_number').default(''),
+    payoutHolderName: text('payout_holder_name').default(''),
     isActive: boolean('is_active').notNull().default(true),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -196,6 +199,8 @@ export const stores = pgTable(
     minOrderAmount: numeric('min_order_amount', { precision: 12, scale: 2 }).notNull().default('1500.00'),
     deliveryFee: numeric('delivery_fee', { precision: 12, scale: 2 }).notNull().default('1000.00'),
     prepTimeMins: integer('prep_time_mins').notNull().default(20),
+    loadStatus: text('load_status').notNull().default('NORMAL'), // NORMAL | BUSY | VERY_BUSY
+    extraPrepMins: integer('extra_prep_mins').notNull().default(0),
     isOpen: boolean('is_open').notNull().default(true),
     ratingAvg: numeric('rating_avg', { precision: 3, scale: 2 }).notNull().default('0.00'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -409,7 +414,11 @@ export const documents = pgTable(
     entityId: integer('entity_id').notNull(),
     docType: text('doc_type').notNull(),
     fileUrl: text('file_url').notNull(),
-    status: text('status').notNull().default('PENDING'),
+    status: text('status').notNull().default('PENDING'), // PENDING | APPROVED | REJECTED | NEEDS_RESIGN
+    reviewNote: text('review_note').default(''),
+    resignReason: text('resign_reason').default(''),
+    resignRequestedAt: timestamp('resign_requested_at'),
+    reviewedAt: timestamp('reviewed_at'),
     reviewedBy: integer('reviewed_by').references(() => profiles.id),
     reviewedByUserId: integer('reviewed_by_user_id').references(() => users.id),
     createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -470,6 +479,7 @@ export const orders = pgTable(
     deliveryLng: doublePrecision('delivery_lng').notNull(),
     deliveryOtpCode: text('delivery_otp_code').default(''),
     deliveryOtpVerified: boolean('delivery_otp_verified').notNull().default(false),
+    pickupProofUrl: text('pickup_proof_url').default(''),
     proofOfDeliveryUrl: text('proof_of_delivery_url').default(''),
     proofNote: text('proof_note').default(''),
     createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -687,6 +697,31 @@ export const promotions = pgTable('promotions', {
   isActive: boolean('is_active').notNull().default(true),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
+
+export const oneTimeDiscounts = pgTable(
+  'one_time_discounts',
+  {
+    id: serial('id').primaryKey(),
+    code: text('code').notNull().unique(),
+    storeId: integer('store_id').references(() => stores.id, { onDelete: 'cascade' }),
+    targetOrderId: integer('target_order_id').references(() => orders.id, { onDelete: 'set null' }),
+    customerId: integer('customer_id').references(() => customers.id, { onDelete: 'set null' }),
+    discountType: text('discount_type').notNull().default('PERCENT'), // PERCENT | FIXED
+    discountValue: numeric('discount_value', { precision: 12, scale: 2 }).notNull(),
+    maxDiscount: numeric('max_discount', { precision: 12, scale: 2 }).notNull().default('5000.00'),
+    reason: text('reason').notNull().default(''),
+    issuedByUserId: integer('issued_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    issuedByRole: text('issued_by_role').notNull().default('MERCHANT'),
+    approvedByUserId: integer('approved_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    approvedAt: timestamp('approved_at'),
+    consumedOrderId: integer('consumed_order_id').references(() => orders.id, { onDelete: 'set null' }),
+    consumedAt: timestamp('consumed_at'),
+    isLocked: boolean('is_locked').notNull().default(false),
+    status: text('status').notNull().default('PENDING'), // PENDING | APPROVED | CONSUMED | REJECTED
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('one_time_discounts_store_idx').on(table.storeId, table.status)],
+);
 
 // 9. Reviews, Favorites, Notifications, Support, Audit Logs, Settings
 export const reviews = pgTable('reviews', {

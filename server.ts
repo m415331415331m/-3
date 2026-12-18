@@ -63,11 +63,11 @@ async function startServer() {
   }
 
   server.listen(port, '0.0.0.0', () => {
-    console.log(`MAWASIL central server listening on http://0.0.0.0:${port}`);
+    console.log(`WESAL central server listening on http://0.0.0.0:${port}`);
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start MAWASIL server:', err);
+  console.error('Failed to start WESAL server:', err);
   process.exit(1);
 });

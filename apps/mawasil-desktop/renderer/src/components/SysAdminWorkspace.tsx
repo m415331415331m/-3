@@ -1,17 +1,18 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Activity, AlertTriangle, HardDriveDownload, KeyRound, Play, Server, ShieldAlert, Smartphone } from 'lucide-react';
-import { ApiCallFn, Lang } from '../types';
+import { ApiCallFn, DesktopTheme, Lang } from '../types';
 
 type SysTab = 'health' | 'sessions' | 'security' | 'errors' | 'backups' | 'providers';
 
 interface SysAdminWorkspaceProps {
   lang: Lang;
+  theme: DesktopTheme;
   apiCall: ApiCallFn;
   onStatus: (msg: string) => void;
   onError: (msg: string) => void;
 }
 
-export function SysAdminWorkspace({ lang, apiCall, onStatus, onError }: SysAdminWorkspaceProps) {
+export function SysAdminWorkspace({ lang, theme, apiCall, onStatus, onError }: SysAdminWorkspaceProps) {
   const isAr = lang === 'ar';
   const t = (ar: string, en: string) => (isAr ? ar : en);
 
@@ -107,17 +108,17 @@ export function SysAdminWorkspace({ lang, apiCall, onStatus, onError }: SysAdmin
   }, [loadAll]);
 
   const cardStyle: React.CSSProperties = {
-    background: '#16181D',
-    border: '1px solid #2A2D37',
+    background: theme.surface,
+    border: `1px solid ${theme.border}`,
     borderRadius: 10,
     padding: 16,
   };
   const inputStyle: React.CSSProperties = {
     padding: '8px 10px',
     borderRadius: 6,
-    background: '#0D0E11',
-    color: '#FAF9F7',
-    border: '1px solid #374151',
+    background: theme.inputBg,
+    color: theme.text,
+    border: `1px solid ${theme.inputBorder}`,
     fontSize: 12,
   };
 
@@ -132,8 +133,8 @@ export function SysAdminWorkspace({ lang, apiCall, onStatus, onError }: SysAdmin
 
   return (
     <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
-      <aside style={{ width: 235, borderInlineEnd: '1px solid #262932', padding: 16, display: 'grid', gap: 6, alignContent: 'start' }}>
-        <div style={{ fontSize: 11, fontWeight: 700, color: '#D4AF37', padding: '4px 8px', textTransform: 'uppercase' }}>
+      <aside style={{ width: 235, borderInlineEnd: `1px solid ${theme.border}`, background: theme.surface, padding: 16, display: 'grid', gap: 6, alignContent: 'start' }}>
+        <div style={{ fontSize: 11, fontWeight: 700, color: theme.gold, padding: '4px 8px', textTransform: 'uppercase' }}>
           {t('إدارة البنية التحتية', 'Infrastructure Control')}
         </div>
         {navItems.map((it) => {
@@ -154,8 +155,8 @@ export function SysAdminWorkspace({ lang, apiCall, onStatus, onError }: SysAdmin
                 border: 'none',
                 cursor: 'pointer',
                 fontSize: 13,
-                background: active ? '#C59B27' : 'transparent',
-                color: active ? '#0D0E11' : '#D1D5DB',
+                background: active ? theme.accent : 'transparent',
+                color: active ? theme.accentText : theme.text,
                 fontWeight: active ? 700 : 500,
               }}
             >
@@ -418,10 +419,10 @@ export function SysAdminWorkspace({ lang, apiCall, onStatus, onError }: SysAdmin
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 2fr', gap: 10 }}>
                 <input value={versionsForm.mobileVersion} onChange={(e) => setVersionsForm({ ...versionsForm, mobileVersion: e.target.value })} placeholder="Android Version" style={inputStyle} />
                 <input value={versionsForm.mobileBuildCode} onChange={(e) => setVersionsForm({ ...versionsForm, mobileBuildCode: e.target.value })} placeholder="Build Code" style={inputStyle} />
-                <input value={versionsForm.mobileUrl} onChange={(e) => setVersionsForm({ ...versionsForm, mobileUrl: e.target.value })} placeholder="MAWASIL-Mobile.apk URL" style={inputStyle} />
+                <input value={versionsForm.mobileUrl} onChange={(e) => setVersionsForm({ ...versionsForm, mobileUrl: e.target.value })} placeholder="WESAL Android APK URL" style={inputStyle} />
                 <input value={versionsForm.desktopVersion} onChange={(e) => setVersionsForm({ ...versionsForm, desktopVersion: e.target.value })} placeholder="Desktop Version" style={inputStyle} />
                 <input value={versionsForm.desktopBuild} onChange={(e) => setVersionsForm({ ...versionsForm, desktopBuild: e.target.value })} placeholder="Desktop Build" style={inputStyle} />
-                <input value={versionsForm.desktopUrl} onChange={(e) => setVersionsForm({ ...versionsForm, desktopUrl: e.target.value })} placeholder="MAWASIL-Desktop-Setup.exe URL" style={inputStyle} />
+                <input value={versionsForm.desktopUrl} onChange={(e) => setVersionsForm({ ...versionsForm, desktopUrl: e.target.value })} placeholder="WESAL Desktop Installer URL" style={inputStyle} />
               </div>
               <button
                 type="button"

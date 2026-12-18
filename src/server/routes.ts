@@ -17,6 +17,7 @@ import {
   loginAttempts,
   merchants,
   notifications,
+  oneTimeDiscounts,
   orderItems,
   orders,
   payments,
@@ -61,6 +62,8 @@ import {
   calculateOrderPricing,
   validateRefundAmount,
 } from '../core/pricingEngine.ts';
+import { calculateOneTimeDiscountAmount } from '../core/discountEngine.ts';
+import { computeReorderDiff } from '../core/reorderEngine.ts';
 import {
   dispatchOrderToNextDriver,
   getDriverLatestOffers,
@@ -68,6 +71,7 @@ import {
 import { registerSysAdminRoutes } from './routesSysAdmin.ts';
 import { registerUploadsAndExtraAuthRoutes } from './routesUploadsAndAuthExtra.ts';
 import { ensureWalletForUser, registerEnterpriseAddonRoutes } from './routesEnterpriseAddons.ts';
+import { registerWesalUpgradeRoutes } from './routesWesalUpgrades.ts';
 
 function parsePositiveId(raw: string | undefined): number | null {
   const num = Number(raw);
@@ -379,15 +383,15 @@ export function createApiRouter() {
         body: {
           errorCode: isDriverRole ? 'DRIVER_ACCOUNT_DRIVER_APP_ONLY' : isAdminRole ? 'ADMIN_ACCOUNT_DESKTOP_ONLY' : 'MERCHANT_ACCOUNT_DESKTOP_ONLY',
           error: isDriverRole
-            ? 'This Driver account only signs into MAWASIL Driver App. Use a Customer account or register as a Customer here.'
+            ? 'This Driver account only signs into WESAL Driver App. Use a Customer account or register as a Customer here.'
             : isAdminRole
-              ? 'This Administration account is for MAWASIL Desktop only. Please sign in or create a Customer account.'
-              : 'This Merchant account is for MAWASIL Desktop only. Please sign in or create a Customer account.',
+              ? 'This Administration account is for WESAL Desktop only. Please sign in or create a Customer account.'
+              : 'This Merchant account is for WESAL Desktop only. Please sign in or create a Customer account.',
           errorAr: isDriverRole
-            ? 'هذا الحساب مسجل كمندوب توصيل ويُستخدم في تطبيق المندوب (MAWASIL Driver) فقط — يرجى تسجيل الدخول بحساب عميل أو إنشاء حساب جديد هنا.'
+            ? 'هذا الحساب مسجل كمندوب توصيل ويُستخدم في تطبيق المندوب (WESAL Driver) فقط — يرجى تسجيل الدخول بحساب عميل أو إنشاء حساب جديد هنا.'
             : isAdminRole
-              ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج MAWASIL Desktop فقط — يرجى تسجيل الدخول أو إنشاء حساب عميل هنا.'
-              : 'هذا الحساب مخصص للتاجر في برنامج MAWASIL Desktop فقط — يرجى تسجيل الدخول أو إنشاء حساب عميل هنا.',
+              ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج وِصَال المكتبي (WESAL Desktop) فقط — يرجى تسجيل الدخول أو إنشاء حساب عميل هنا.'
+              : 'هذا الحساب مخصص للتاجر في برنامج وِصَال المكتبي (WESAL Desktop) فقط — يرجى تسجيل الدخول أو إنشاء حساب عميل هنا.',
         },
       };
     }
@@ -399,15 +403,15 @@ export function createApiRouter() {
         body: {
           errorCode: isCustomerRole ? 'CUSTOMER_ACCOUNT_CUSTOMER_APP_ONLY' : isAdminRole ? 'ADMIN_ACCOUNT_DESKTOP_ONLY' : 'MERCHANT_ACCOUNT_DESKTOP_ONLY',
           error: isCustomerRole
-            ? 'This Customer account only signs into MAWASIL Customer App or Web. Please sign in or register as a Driver here.'
+            ? 'This Customer account only signs into WESAL Customer App or Web. Please sign in or register as a Driver here.'
             : isAdminRole
-              ? 'This Administration account is for MAWASIL Desktop only. Please sign in or apply as a Driver.'
-              : 'This Merchant account is for MAWASIL Desktop only. Please sign in or apply as a Driver.',
+              ? 'This Administration account is for WESAL Desktop only. Please sign in or apply as a Driver.'
+              : 'This Merchant account is for WESAL Desktop only. Please sign in or apply as a Driver.',
           errorAr: isCustomerRole
-            ? 'هذا الحساب مسجل كعميل ويُستخدم في تطبيق العميل (MAWASIL Customer) أو الموقع فقط — يرجى تسجيل الدخول بحساب مندوب أو تقديم طلب انضمام كمندوب.'
+            ? 'هذا الحساب مسجل كعميل ويُستخدم في تطبيق العميل (WESAL Customer) أو الموقع فقط — يرجى تسجيل الدخول بحساب مندوب أو تقديم طلب انضمام كمندوب.'
             : isAdminRole
-              ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج MAWASIL Desktop فقط — يرجى تسجيل الدخول بحساب مندوب هنا.'
-              : 'هذا الحساب مخصص للتاجر في برنامج MAWASIL Desktop فقط — يرجى تسجيل الدخول بحساب مندوب هنا.',
+              ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج وِصَال المكتبي فقط — يرجى تسجيل الدخول بحساب مندوب هنا.'
+              : 'هذا الحساب مخصص للتاجر في برنامج وِصَال المكتبي فقط — يرجى تسجيل الدخول بحساب مندوب هنا.',
         },
       };
     }
@@ -418,11 +422,11 @@ export function createApiRouter() {
         body: {
           errorCode: isAdminRole ? 'ADMIN_ACCOUNT_DESKTOP_ONLY' : 'MERCHANT_ACCOUNT_DESKTOP_ONLY',
           error: isAdminRole
-            ? 'This is an Administration account for MAWASIL Desktop only. Use a Customer or Driver account in the mobile app.'
-            : 'This is a Merchant account for MAWASIL Desktop only. Use a Customer or Driver account in the mobile app.',
+            ? 'This is an Administration account for WESAL Desktop only. Use a Customer or Driver account in the mobile app.'
+            : 'This is a Merchant account for WESAL Desktop only. Use a Customer or Driver account in the mobile app.',
           errorAr: isAdminRole
-            ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج MAWASIL Desktop فقط ولا يُستخدم في تطبيق الجوال — يرجى الدخول أو إنشاء حساب عميل أو مندوب.'
-            : 'هذا الحساب مخصص للتاجر في برنامج MAWASIL Desktop فقط ولا يُستخدم في تطبيق الجوال — يرجى الدخول أو إنشاء حساب عميل أو مندوب.',
+            ? 'هذا الحساب مخصص للمسؤول (الإدارة) في برنامج وِصَال المكتبي فقط ولا يُستخدم في تطبيق الجوال — يرجى الدخول أو إنشاء حساب عميل أو مندوب.'
+            : 'هذا الحساب مخصص للتاجر في برنامج وِصَال المكتبي فقط ولا يُستخدم في تطبيق الجوال — يرجى الدخول أو إنشاء حساب عميل أو مندوب.',
         },
       };
     }
@@ -430,8 +434,8 @@ export function createApiRouter() {
       return {
         status: 403,
         body: {
-          error: 'This account does not belong to MAWASIL MERCHANT',
-          errorAr: 'هذا الحساب غير مخوّل للدخول إلى بوابة التاجر',
+          error: 'This account does not belong to WESAL MERCHANT',
+          errorAr: 'هذا الحساب غير مخوّل للدخول إلى بوابة التاجر في وِصَال',
         },
       };
     }
@@ -439,8 +443,8 @@ export function createApiRouter() {
       return {
         status: 403,
         body: {
-          error: 'This account does not belong to MAWASIL DRIVER',
-          errorAr: 'هذا الحساب غير مخوّل للدخول إلى تطبيق المندوب',
+          error: 'This account does not belong to WESAL DRIVER',
+          errorAr: 'هذا الحساب غير مخوّل للدخول إلى تطبيق المندوب في وِصَال',
         },
       };
     }
@@ -475,8 +479,8 @@ export function createApiRouter() {
       return {
         status: 403,
         body: {
-          error: 'Public web portal is restricted to Customer accounts. Partners and staff use MAWASIL Desktop or Mobile.',
-          errorAr: 'البوابة العامة للويب مخصصة للعملاء فقط. للتجار والإدارة يرجى استخدام برنامج سطح المكتب MAWASIL Desktop، وللمندوب تطبيق الجوال.',
+          error: 'Public web portal is restricted to Customer accounts. Partners and staff use WESAL Desktop or Mobile.',
+          errorAr: 'البوابة العامة للويب مخصصة للعملاء فقط. للتجار والإدارة يرجى استخدام برنامج وِصَال المكتبي (WESAL Desktop)، وللمندوب تطبيق الجوال.',
         },
       };
     }
@@ -867,7 +871,7 @@ export function createApiRouter() {
           .values({
             uid: decoded.uid,
             email,
-            fullName: decoded.name || email.split('@')[0] || 'مستخدم مواصل',
+            fullName: decoded.name || email.split('@')[0] || 'مستخدم وِصَال',
             phone: decoded.phone_number || '',
             roleId: roleRow.id,
             preferredLang: 'ar',
@@ -1160,11 +1164,13 @@ export function createApiRouter() {
     }
 
     let couponRule = null;
+    let oneTimeMatched: typeof oneTimeDiscounts.$inferSelect | null = null;
     if (body.couponCode?.trim()) {
+      const cleanCode = body.couponCode.trim().toUpperCase();
       const [foundCoupon] = await db
         .select()
         .from(coupons)
-        .where(eq(coupons.code, body.couponCode.trim().toUpperCase()))
+        .where(eq(coupons.code, cleanCode))
         .limit(1);
       if (foundCoupon && (!foundCoupon.storeId || foundCoupon.storeId === store.id)) {
         couponRule = {
@@ -1178,6 +1184,15 @@ export function createApiRouter() {
           usedCount: foundCoupon.usedCount,
           usageLimit: foundCoupon.usageLimit,
         };
+      } else {
+        const [foundOneTime] = await db
+          .select()
+          .from(oneTimeDiscounts)
+          .where(eq(oneTimeDiscounts.code, cleanCode))
+          .limit(1);
+        if (foundOneTime) {
+          oneTimeMatched = foundOneTime;
+        }
       }
     }
 
@@ -1194,10 +1209,22 @@ export function createApiRouter() {
       coupon: couponRule,
     });
 
+    let oneTimeDiscountApplied = false;
+    if (oneTimeMatched) {
+      const otCalc = calculateOneTimeDiscountAmount(oneTimeMatched as any, pricing.subtotal, store.id);
+      if (otCalc.valid && otCalc.amount > 0) {
+        pricing.discountAmount = otCalc.amount;
+        pricing.totalAmount = Math.max(0, Math.round((pricing.subtotal + pricing.deliveryFee - otCalc.amount) * 100) / 100);
+        pricing.couponApplied = true;
+        oneTimeDiscountApplied = true;
+      }
+    }
+
     res.json({
       distanceKm,
       currencyCode,
       pricing,
+      oneTimeDiscountApplied,
     });
   });
 
@@ -1649,6 +1676,8 @@ export function createApiRouter() {
 
     let couponIdToIncrement: number | null = null;
     let couponRule = null;
+    let oneTimeIdToConsume: number | null = null;
+    let oneTimeCodeUsed = '';
     const cleanCode = String(body.couponCode || '').trim().toUpperCase();
     if (cleanCode) {
       const [foundCoupon] = await db.select().from(coupons).where(eq(coupons.code, cleanCode)).limit(1);
@@ -1665,6 +1694,24 @@ export function createApiRouter() {
           usedCount: foundCoupon.usedCount,
           usageLimit: foundCoupon.usageLimit,
         };
+      } else {
+        const [foundOneTime] = await db.select().from(oneTimeDiscounts).where(eq(oneTimeDiscounts.code, cleanCode)).limit(1);
+        if (foundOneTime) {
+          if (foundOneTime.status === 'CONSUMED' || foundOneTime.consumedOrderId !== null || foundOneTime.isLocked) {
+            res.status(409).json({
+              error: 'This one-time exceptional discount was already used and locked.',
+              errorAr: 'عذراً، هذا الخصم الاستثنائي استُخدم لمرة واحدة من قبل وأُغلق نهائياً.',
+            });
+            return;
+          }
+          const otCalc = calculateOneTimeDiscountAmount(foundOneTime as any, subtotal, store.id);
+          if (!otCalc.valid) {
+            res.status(400).json({ error: otCalc.reason, errorAr: otCalc.reasonAr });
+            return;
+          }
+          oneTimeIdToConsume = foundOneTime.id;
+          oneTimeCodeUsed = foundOneTime.code;
+        }
       }
     }
 
@@ -1679,9 +1726,21 @@ export function createApiRouter() {
       coupon: couponRule,
     });
 
+    if (oneTimeIdToConsume) {
+      const [recheck] = await db.select().from(oneTimeDiscounts).where(eq(oneTimeDiscounts.id, oneTimeIdToConsume)).limit(1);
+      if (recheck) {
+        const otCalc = calculateOneTimeDiscountAmount(recheck as any, pricing.subtotal, store.id);
+        if (otCalc.valid && otCalc.amount > 0) {
+          pricing.discountAmount = otCalc.amount;
+          pricing.totalAmount = Math.max(0, Math.round((pricing.subtotal + pricing.deliveryFee - otCalc.amount) * 100) / 100);
+          pricing.couponApplied = true;
+        }
+      }
+    }
+
     const requestedMethod = String(body.paymentMethod || 'COD').toUpperCase();
     const paymentMethod = ['COD', 'WALLET', 'CARD'].includes(requestedMethod) ? requestedMethod : 'COD';
-    const orderNumber = `MW-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 899999)}`;
+    const orderNumber = `WS-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 899999)}`;
     const deliveryOtpCode = defaults.deliveryOtpRequired ? String(crypto.randomInt(1000, 9999)) : '';
 
     if (paymentMethod === 'WALLET') {
@@ -1695,77 +1754,101 @@ export function createApiRouter() {
       }
     }
 
-    const createdOrder = await db.transaction(async (tx) => {
-      if (paymentMethod === 'WALLET') {
-        const [wRow] = await tx.select().from(wallets).where(eq(wallets.userId, authUser.id)).limit(1);
-        const currentBal = Number(wRow?.balance ?? 0);
-        if (!wRow || currentBal < pricing.totalAmount) {
-          throw new Error('INSUFFICIENT_WALLET');
+    let createdOrder;
+    try {
+      createdOrder = await db.transaction(async (tx) => {
+        if (paymentMethod === 'WALLET') {
+          const [wRow] = await tx.select().from(wallets).where(eq(wallets.userId, authUser.id)).limit(1);
+          const currentBal = Number(wRow?.balance ?? 0);
+          if (!wRow || currentBal < pricing.totalAmount) {
+            throw new Error('INSUFFICIENT_WALLET');
+          }
+          await tx
+            .update(wallets)
+            .set({ balance: (currentBal - pricing.totalAmount).toFixed(2), updatedAt: new Date() })
+            .where(eq(wallets.id, wRow.id));
+
+          await tx.insert(walletTransactions).values({
+            walletId: wRow.id,
+            type: 'DEBIT',
+            amount: pricing.totalAmount.toFixed(2),
+            referenceType: 'ORDER',
+            referenceId: orderNumber,
+            note: `دفع طلب رقم ${orderNumber}`,
+          });
         }
-        await tx
-          .update(wallets)
-          .set({ balance: (currentBal - pricing.totalAmount).toFixed(2), updatedAt: new Date() })
-          .where(eq(wallets.id, wRow.id));
 
-        await tx.insert(walletTransactions).values({
-          walletId: wRow.id,
-          type: 'DEBIT',
-          amount: pricing.totalAmount.toFixed(2),
-          referenceType: 'ORDER',
-          referenceId: orderNumber,
-          note: `دفع طلب رقم ${orderNumber}`,
-        });
-      }
+        const [insertedOrder] = await tx
+          .insert(orders)
+          .values({
+            orderNumber,
+            idempotencyKey,
+            customerId: customer.id,
+            merchantId: merchant.id,
+            storeId: store.id,
+            addressId: resolvedAddressId,
+            status: 'PENDING',
+            paymentMethod,
+            paymentStatus: paymentMethod === 'WALLET' ? 'PAID' : 'UNPAID',
+            currencyCode,
+            subtotal: pricing.subtotal.toFixed(2),
+            deliveryFee: pricing.deliveryFee.toFixed(2),
+            discountAmount: pricing.discountAmount.toFixed(2),
+            totalAmount: pricing.totalAmount.toFixed(2),
+            commissionAmount: pricing.commissionAmount.toFixed(2),
+            merchantNetAmount: pricing.merchantNetAmount.toFixed(2),
+            driverEarning: pricing.courierEarning.toFixed(2),
+            couponCode: pricing.couponApplied ? (couponRule?.code || oneTimeCodeUsed) : '',
+            notes: String(body.notes || '').trim(),
+            deliveryAddressText,
+            deliveryLat,
+            deliveryLng,
+            deliveryOtpCode,
+          })
+          .returning();
 
-      const [insertedOrder] = await tx
-        .insert(orders)
-        .values({
-          orderNumber,
-          idempotencyKey,
-          customerId: customer.id,
-          merchantId: merchant.id,
-          storeId: store.id,
-          addressId: resolvedAddressId,
-          status: 'PENDING',
-          paymentMethod,
-          paymentStatus: paymentMethod === 'WALLET' ? 'PAID' : 'UNPAID',
-          currencyCode,
-          subtotal: pricing.subtotal.toFixed(2),
-          deliveryFee: pricing.deliveryFee.toFixed(2),
-          discountAmount: pricing.discountAmount.toFixed(2),
-          totalAmount: pricing.totalAmount.toFixed(2),
-          commissionAmount: pricing.commissionAmount.toFixed(2),
-          merchantNetAmount: pricing.merchantNetAmount.toFixed(2),
-          driverEarning: pricing.courierEarning.toFixed(2),
-          couponCode: pricing.couponApplied && couponRule ? couponRule.code : '',
-          notes: String(body.notes || '').trim(),
-          deliveryAddressText,
-          deliveryLat,
-          deliveryLng,
-          deliveryOtpCode,
-        })
-        .returning();
+        if (oneTimeIdToConsume) {
+          const lockedRows = await tx
+            .update(oneTimeDiscounts)
+            .set({
+              status: 'CONSUMED',
+              isLocked: true,
+              consumedOrderId: insertedOrder.id,
+              consumedAt: new Date(),
+            })
+            .where(
+              and(
+                eq(oneTimeDiscounts.id, oneTimeIdToConsume),
+                eq(oneTimeDiscounts.status, 'APPROVED'),
+                eq(oneTimeDiscounts.isLocked, false),
+              ),
+            )
+            .returning();
+          if (!lockedRows[0]) {
+            throw new Error('ONE_TIME_DISCOUNT_LOCKED');
+          }
+        }
 
-      await tx.insert(orderItems).values(
-        orderItemInputs.map((item) => ({
-          orderId: insertedOrder.id,
-          ...item,
-        })),
-      );
+        await tx.insert(orderItems).values(
+          orderItemInputs.map((item) => ({
+            orderId: insertedOrder.id,
+            ...item,
+          })),
+        );
 
-      for (const item of orderItemInputs) {
-        await tx
-          .update(products)
-          .set({ stockQty: sql`${products.stockQty} - ${item.quantity}` })
-          .where(eq(products.id, item.productId));
-      }
+        for (const item of orderItemInputs) {
+          await tx
+            .update(products)
+            .set({ stockQty: sql`${products.stockQty} - ${item.quantity}` })
+            .where(eq(products.id, item.productId));
+        }
 
-      if (couponIdToIncrement && pricing.couponApplied) {
-        await tx
-          .update(coupons)
-          .set({ usedCount: sql`${coupons.usedCount} + 1` })
-          .where(eq(coupons.id, couponIdToIncrement));
-      }
+        if (couponIdToIncrement && pricing.couponApplied) {
+          await tx
+            .update(coupons)
+            .set({ usedCount: sql`${coupons.usedCount} + 1` })
+            .where(eq(coupons.id, couponIdToIncrement));
+        }
 
       await tx.insert(statusHistory).values({
         orderId: insertedOrder.id,
@@ -1806,7 +1889,28 @@ export function createApiRouter() {
       }
 
       return insertedOrder;
-    });
+      });
+    } catch (txErr) {
+      if ((txErr as Error).message === 'ONE_TIME_DISCOUNT_LOCKED') {
+        res.status(409).json({
+          error: 'One-time exceptional discount was already redeemed concurrently',
+          errorAr: 'تم استهلاك الخصم الاستثنائي لمرة واحدة بالفعل ولا يمكن تكراره',
+        });
+        return;
+      }
+      if ((txErr as Error).message === 'INSUFFICIENT_WALLET') {
+        res.status(400).json({
+          error: 'Insufficient wallet balance',
+          errorAr: 'رصيد المحفظة غير كافٍ لإتمام هذا الطلب',
+        });
+        return;
+      }
+      throw txErr;
+    }
+
+    if (oneTimeIdToConsume) {
+      wsHub.broadcast('discount:updated', { id: oneTimeIdToConsume, status: 'CONSUMED', storeId: store.id }, { storeId: store.id });
+    }
 
     wsHub.broadcast(
       'order:created',
@@ -1849,19 +1953,26 @@ export function createApiRouter() {
       .from(products)
       .where(eq(products.storeId, order.storeId));
 
-    const cartItems = prevItems
-      .map((pi) => {
-        const prod = currentProducts.find((p) => p.id === pi.productId && p.isAvailable && p.stockQty > 0);
+    const diff = computeReorderDiff(prevItems, currentProducts);
+    const cartItems = diff.cartItems
+      .map((ci) => {
+        const prod = currentProducts.find((p) => p.id === ci.productId);
         if (!prod) return null;
         return {
           product: prod,
-          quantity: Math.min(pi.quantity, prod.stockQty),
-          selectedOptionIds: (pi.customizationsJson ?? []).map((o) => o.id),
+          quantity: ci.quantity,
+          selectedOptionIds: ci.selectedOptionIds,
         };
       })
       .filter(Boolean);
 
-    res.json({ store, cartItems });
+    res.json({
+      store,
+      cartItems,
+      priceChanges: diff.priceChanges,
+      unavailableItems: diff.unavailableItems,
+      hasChanges: diff.hasChanges,
+    });
   });
 
   router.post('/customer/orders/:id/cancel', requireAuth, requireRole('CUSTOMER'), async (req: AuthRequest, res) => {
@@ -2275,17 +2386,19 @@ export function createApiRouter() {
         deliveryFee?: number;
         minOrderAmount?: number;
         prepTimeMins?: number;
+        loadStatus?: 'NORMAL' | 'BUSY' | 'VERY_BUSY';
+        extraPrepMins?: number;
         isOpen?: boolean;
         zoneId?: number;
       };
 
       const scope = await resolveMerchantScope(req.authUser!, body.storeId ?? null);
       if (scope.forbidden) {
-        res.status(403).json({ error: 'Forbidden: Store belongs to another merchant' });
+        res.status(403).json({ error: 'Forbidden: Store belongs to another merchant', errorAr: 'محظور: المتجر يتبع تاجراً آخر' });
         return;
       }
       if (!scope.store) {
-        res.status(404).json({ error: 'Store not found' });
+        res.status(404).json({ error: 'Store not found', errorAr: 'المتجر غير موجود' });
         return;
       }
 
@@ -2310,6 +2423,15 @@ export function createApiRouter() {
       if (Number.isFinite(Number(body.deliveryFee))) updates.deliveryFee = Number(body.deliveryFee).toFixed(2);
       if (Number.isFinite(Number(body.minOrderAmount))) updates.minOrderAmount = Number(body.minOrderAmount).toFixed(2);
       if (Number.isFinite(Number(body.prepTimeMins))) updates.prepTimeMins = Math.max(5, Math.round(Number(body.prepTimeMins)));
+      if (body.loadStatus && ['NORMAL', 'BUSY', 'VERY_BUSY'].includes(body.loadStatus)) {
+        updates.loadStatus = body.loadStatus;
+        if (body.extraPrepMins === undefined) {
+          updates.extraPrepMins = body.loadStatus === 'VERY_BUSY' ? 20 : body.loadStatus === 'BUSY' ? 10 : 0;
+        }
+      }
+      if (Number.isFinite(Number(body.extraPrepMins))) {
+        updates.extraPrepMins = Math.max(0, Math.min(90, Math.round(Number(body.extraPrepMins))));
+      }
       if (typeof body.isOpen === 'boolean') updates.isOpen = body.isOpen;
       if (body.zoneId) updates.zoneId = Number(body.zoneId);
 
@@ -3340,13 +3462,14 @@ export function createApiRouter() {
       const body = req.body as {
         status?: string;
         deliveryOtp?: string;
+        pickupProofUrl?: string;
         proofOfDeliveryUrl?: string;
         proofNote?: string;
       };
       const targetStatus = String(body.status || '').toUpperCase() as OrderStatus;
       const [order] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
       if (!order || order.driverId !== drv.id) {
-        res.status(403).json({ error: 'Forbidden: Order is not assigned to you' });
+        res.status(403).json({ error: 'Forbidden: Order is not assigned to you', errorAr: 'غير مصرح: هذا الطلب غير مسند إليك' });
         return;
       }
 
@@ -3374,6 +3497,9 @@ export function createApiRouter() {
           paymentStatus: targetStatus === 'DELIVERED' ? 'PAID' : order.paymentStatus,
           updatedAt: new Date(),
         };
+        if (targetStatus === 'PICKED_UP' && body.pickupProofUrl?.trim()) {
+          patch.pickupProofUrl = body.pickupProofUrl.trim();
+        }
         if (targetStatus === 'DELIVERED') {
           if (order.deliveryOtpCode) patch.deliveryOtpVerified = true;
           if (body.proofOfDeliveryUrl?.trim()) patch.proofOfDeliveryUrl = body.proofOfDeliveryUrl.trim();
@@ -4046,6 +4172,7 @@ export function createApiRouter() {
   registerUploadsAndExtraAuthRoutes(router);
   registerEnterpriseAddonRoutes(router);
   registerSysAdminRoutes(router);
+  registerWesalUpgradeRoutes(router);
 
   // Explicit JSON 404 handler so unmatched /api/* paths never fall through to SPA HTML
   router.use((req, res) => {

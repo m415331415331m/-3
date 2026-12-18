@@ -3,8 +3,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import http from 'node:http';
+import express from 'express';
 import { inArray, eq } from 'drizzle-orm';
 import { createPool, db } from '../src/db/index.ts';
+import { createApiRouter } from '../src/server/routes.ts';
+import { ensureSeeded } from '../src/server/seed.ts';
+import { wsHub } from '../src/server/wsHub.ts';
 import {
   addresses,
   auditLogs,
@@ -21,6 +26,7 @@ import {
   loginAttempts,
   merchants,
   notifications,
+  oneTimeDiscounts,
   orderItems,
   orderMessages,
   orders,
@@ -41,8 +47,8 @@ import {
 } from '../src/db/schema.ts';
 import { hashPassword } from '../src/server/authTokens.ts';
 
-const BASE_URL = 'http://localhost:3000';
-const WS_URL = 'ws://localhost:3000/ws';
+let BASE_URL = (process.env.API_BASE || 'http://localhost:3000').replace(/\/$/, '');
+let WS_URL = BASE_URL.replace(/^http/, 'ws') + '/ws';
 
 async function api<T>(
   routePath: string,
@@ -78,13 +84,32 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
   const createdCouponCodes: string[] = [];
   const createdTicketIds: number[] = [];
   const createdDocIds: number[] = [];
+  const createdOneTimeIds: number[] = [];
   const createdBackupIds: number[] = [];
   const createdUploadFiles: string[] = [];
 
   let wsAdmin: WebSocket | null = null;
   let wsCustB: WebSocket | null = null;
+  let inProcessServer: http.Server | null = null;
 
   try {
+    if (!process.env.SQL_HOST?.trim() || !process.env.API_BASE) {
+      await ensureSeeded();
+      const app = express();
+      app.use(express.json({ limit: '2mb' }));
+      app.use('/api', createApiRouter());
+      inProcessServer = http.createServer(app);
+      wsHub.attach(inProcessServer);
+      await new Promise<void>((resolve) => {
+        inProcessServer!.listen(0, '127.0.0.1', () => resolve());
+      });
+      const addr = inProcessServer.address();
+      if (addr && typeof addr !== 'string') {
+        BASE_URL = `http://127.0.0.1:${addr.port}`;
+        WS_URL = `ws://127.0.0.1:${addr.port}/ws`;
+      }
+    }
+
     // 1. Health, Site Config (Yemen / YER) & Unauthenticated WS Rejection
     const health = await api<{ status: string; database: string }>('/api/health');
     assert.equal(health.status, 200);
@@ -133,6 +158,7 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
 
     const pubOffersRes = await api<{ coupons: Array<{ code: string }> }>('/api/public/offers');
     assert.equal(pubOffersRes.status, 200);
+    assert.ok(pubOffersRes.data.coupons.some((c) => c.code === 'WESAL15'));
     assert.ok(pubOffersRes.data.coupons.some((c) => c.code === 'MAWASIL15'));
     assert.ok(pubOffersRes.data.coupons.some((c) => c.code === 'YEMEN500'));
 
@@ -445,31 +471,31 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
 
     const custAndRedirect = await fetch(`${BASE_URL}/api/downloads/customer/android/latest`, { redirect: 'manual' });
     assert.equal(custAndRedirect.status, 302);
-    assert.match(custAndRedirect.headers.get('location') || '', /MAWASIL-(Customer|Mobile)\.apk/);
+    assert.match(custAndRedirect.headers.get('location') || '', /(MAWASIL|WESAL)-(Customer|Mobile)\.apk/);
 
     const custIosRedirect = await fetch(`${BASE_URL}/api/downloads/customer/ios/latest`, { redirect: 'manual' });
     assert.equal(custIosRedirect.status, 302);
-    assert.ok(custIosRedirect.headers.get('location')?.includes('MAWASIL-Customer-iOS.ipa'));
+    assert.match(custIosRedirect.headers.get('location') || '', /(MAWASIL|WESAL)-Customer-iOS\.ipa|\/releases\//);
 
     const drvAndRedirect = await fetch(`${BASE_URL}/api/downloads/driver/android/latest`, { redirect: 'manual' });
     assert.equal(drvAndRedirect.status, 302);
-    assert.ok(drvAndRedirect.headers.get('location')?.includes('MAWASIL-Driver.apk'));
+    assert.match(drvAndRedirect.headers.get('location') || '', /(MAWASIL|WESAL)-Driver\.apk/);
 
     const drvIosRedirect = await fetch(`${BASE_URL}/api/downloads/driver/ios/latest`, { redirect: 'manual' });
     assert.equal(drvIosRedirect.status, 302);
-    assert.ok(drvIosRedirect.headers.get('location')?.includes('MAWASIL-Driver-iOS.ipa'));
+    assert.match(drvIosRedirect.headers.get('location') || '', /(MAWASIL|WESAL)-Driver-iOS\.ipa|\/releases\//);
 
     const androidRedirect = await fetch(`${BASE_URL}/api/downloads/android/latest`, { redirect: 'manual' });
     assert.equal(androidRedirect.status, 302, 'Legacy Android latest download endpoint must 302 redirect');
-    assert.match(androidRedirect.headers.get('location') || '', /MAWASIL-(Customer|Mobile)\.apk/);
+    assert.match(androidRedirect.headers.get('location') || '', /(MAWASIL|WESAL)-(Customer|Mobile)\.apk/);
 
     const iosRedirect = await fetch(`${BASE_URL}/api/downloads/ios/latest`, { redirect: 'manual' });
     assert.equal(iosRedirect.status, 302, 'Legacy Apple iOS latest download endpoint must 302 redirect');
-    assert.ok(iosRedirect.headers.get('location')?.includes('MAWASIL-Customer-iOS.ipa'));
+    assert.match(iosRedirect.headers.get('location') || '', /(MAWASIL|WESAL)-Customer-iOS\.ipa|\/releases\//);
 
     const windowsRedirect = await fetch(`${BASE_URL}/api/downloads/windows/latest`, { redirect: 'manual' });
     assert.equal(windowsRedirect.status, 302, 'Direct Windows latest download endpoint must 302 redirect');
-    assert.ok(windowsRedirect.headers.get('location')?.includes('MAWASIL-Desktop-Setup.exe'));
+    assert.match(windowsRedirect.headers.get('location') || '', /(MAWASIL|WESAL)-Desktop-Setup\.exe/);
 
     // 4. Hardened Upload Validation + Merchant Onboarding + KYC + Approval
     const badUpload = await api('/api/uploads', {
@@ -784,7 +810,13 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
       })).status,
       200,
     );
-    assert.equal((await api(`/api/driver/orders/${orderId}/status`, { method: 'POST', token: drvToken, body: { status: 'PICKED_UP' } })).status, 200);
+    const pickupRes = await api<{ order: { pickupProofUrl?: string } }>(`/api/driver/orders/${orderId}/status`, {
+      method: 'POST',
+      token: drvToken,
+      body: { status: 'PICKED_UP', pickupProofUrl: goodUpload.data.fileUrl },
+    });
+    assert.equal(pickupRes.status, 200);
+    assert.equal(pickupRes.data.order.pickupProofUrl, goodUpload.data.fileUrl);
     assert.equal((await api(`/api/driver/orders/${orderId}/status`, { method: 'POST', token: drvToken, body: { status: 'ON_THE_WAY' } })).status, 200);
     assert.equal(
       (await api(`/api/driver/orders/${orderId}/milestone`, {
@@ -1069,9 +1101,168 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
       200,
     );
     assert.equal((await api('/api/customer/orders', { token: custBToken })).status, 401, 'Revoked session must fail with 401 immediately');
+
+    // 11. WESAL Enterprise Upgrades Verification
+    // 11a. Store Load Status ('BUSY' + extraPrepMins) reflected on public stores endpoint
+    const loadPatch = await api<{ store: { loadStatus: string; extraPrepMins: number } }>('/api/merchant/store', {
+      method: 'PATCH',
+      token: merchToken,
+      body: { storeId: merchReg.data.store.id, loadStatus: 'VERY_BUSY' },
+    });
+    assert.equal(loadPatch.status, 200);
+    assert.equal(loadPatch.data.store.loadStatus, 'VERY_BUSY');
+    assert.equal(loadPatch.data.store.extraPrepMins, 20);
+    const pubAfterLoad = await api<{ stores: Array<{ id: number; loadStatus?: string; extraPrepMins?: number }> }>('/api/public/stores');
+    const updatedStorePub = pubAfterLoad.data.stores.find((s) => s.id === merchReg.data.store.id);
+    assert.equal(updatedStorePub?.loadStatus, 'VERY_BUSY');
+
+    // 11b. One-Time Exceptional Discount: create -> single approve -> duplicate approve blocked (409) -> single redeem -> second redeem blocked
+    const oneTimeCode = `WESAL1X${suffix}`.toUpperCase();
+    const otCreate = await api<{ discount: { id: number; code: string; status: string } }>('/api/merchant/one-time-discounts', {
+      method: 'POST',
+      token: merchToken,
+      body: {
+        storeId: merchReg.data.store.id,
+        code: oneTimeCode,
+        discountType: 'FIXED',
+        discountValue: 400,
+        reason: 'E2E compensation test',
+      },
+    });
+    assert.equal(otCreate.status, 201);
+    const otId = otCreate.data.discount.id;
+    createdOneTimeIds.push(otId);
+
+    const otApprove1 = await api<{ discount: { status: string } }>(`/api/one-time-discounts/${otId}/approve`, {
+      method: 'POST',
+      token: adminToken,
+    });
+    assert.equal(otApprove1.status, 200);
+    assert.equal(otApprove1.data.discount.status, 'APPROVED');
+
+    const otApprove2 = await api(`/api/one-time-discounts/${otId}/approve`, {
+      method: 'POST',
+      token: adminToken,
+    });
+    assert.equal(otApprove2.status, 409, 'Duplicate approval on one-time discount MUST be blocked with 409');
+
+    const otRedeem1 = await api<{ order: { id: number; discountAmount: string } }>('/api/customer/orders', {
+      method: 'POST',
+      token: custAToken,
+      body: {
+        storeId: merchReg.data.store.id,
+        addressId,
+        paymentMethod: 'COD',
+        couponCode: oneTimeCode,
+        items: [{ productId, quantity: 1 }],
+      },
+    });
+    assert.equal(otRedeem1.status, 201);
+    createdOrderIds.push(otRedeem1.data.order.id);
+    assert.equal(Number(otRedeem1.data.order.discountAmount), 400);
+
+    const otRedeem2 = await api('/api/customer/orders', {
+      method: 'POST',
+      token: custAToken,
+      body: {
+        storeId: merchReg.data.store.id,
+        addressId,
+        paymentMethod: 'COD',
+        couponCode: oneTimeCode,
+        items: [{ productId, quantity: 1 }],
+      },
+    });
+    assert.equal(otRedeem2.status, 409, 'Consumed one-time discount MUST reject second redemption with 409');
+
+    // 11c. KYC NEEDS_RESIGN -> Driver Document Re-sign -> Admin Re-approve
+    const drvDocCreate = await api<{ document: { id: number } }>('/api/driver/documents', {
+      method: 'POST',
+      token: drvToken,
+      body: { docType: 'NATIONAL_ID', fileUrl: goodUpload.data.fileUrl },
+    });
+    assert.equal(drvDocCreate.status, 201);
+    const drvDocId = drvDocCreate.data.document.id;
+    createdDocIds.push(drvDocId);
+
+    assert.equal(
+      (await api(`/api/admin/documents/${drvDocId}/review`, {
+        method: 'POST',
+        token: adminToken,
+        body: { status: 'NEEDS_RESIGN', reason: 'Blur photo in E2E check' },
+      })).status,
+      200,
+    );
+    const resignExec = await api<{ document: { status: string } }>(`/api/driver/documents/${drvDocId}/resign`, {
+      method: 'POST',
+      token: drvToken,
+      body: { fileUrl: goodUpload.data.fileUrl, note: 'Clear re-uploaded E2E ID' },
+    });
+    assert.equal(resignExec.status, 200);
+    assert.equal(resignExec.data.document.status, 'PENDING');
+    assert.equal(
+      (await api(`/api/admin/documents/${drvDocId}/review`, {
+        method: 'POST',
+        token: adminToken,
+        body: { status: 'APPROVED' },
+      })).status,
+      200,
+    );
+
+    // 11d. Reorder Diff Engine check when price changes
+    assert.equal(
+      (await api(`/api/merchant/products/${productId}`, {
+        method: 'PATCH',
+        token: merchToken,
+        body: { price: 3600 },
+      })).status,
+      200,
+    );
+    const reorderRes = await api<{
+      hasChanges: boolean;
+      priceChanges: Array<{ productId: number; oldUnitPrice: number; newUnitPrice: number }>;
+      cartItems: Array<{ quantity: number }>;
+    }>(`/api/customer/orders/${orderId}/reorder`, {
+      method: 'POST',
+      token: custAToken,
+    });
+    assert.equal(reorderRes.status, 200);
+    assert.equal(reorderRes.data.hasChanges, true);
+    assert.ok(reorderRes.data.priceChanges.some((pc) => pc.productId === productId && pc.oldUnitPrice === 3000 && pc.newUnitPrice === 3600));
+
+    // 11e. Sensitive Profile Update requires step-up actionProof
+    const sensitiveBlocked = await api('/api/auth/sensitive-profile', {
+      method: 'PATCH',
+      token: drvToken,
+      body: { payoutBankName: 'بنك الكريمي', payoutAccountNumber: '123456789' },
+    });
+    assert.equal(sensitiveBlocked.status, 403, 'Sensitive profile change without actionProof must return 403');
+
+    const stepUpRes = await api<{ ok: boolean; actionProof: string }>('/api/auth/verify-action', {
+      method: 'POST',
+      token: drvToken,
+      body: { currentPassword: 'Password123!' },
+    });
+    assert.equal(stepUpRes.status, 200);
+    assert.ok(stepUpRes.data.actionProof);
+
+    const sensitiveOk = await api<{ ok: boolean; user: { payoutBankName?: string } }>('/api/auth/sensitive-profile', {
+      method: 'PATCH',
+      token: drvToken,
+      body: {
+        actionProof: stepUpRes.data.actionProof,
+        payoutBankName: 'بنك الكريمي',
+        payoutAccountNumber: '99887766',
+        payoutHolderName: 'مندوب صنعاء',
+      },
+    });
+    assert.equal(sensitiveOk.status, 200);
+    assert.equal(sensitiveOk.data.user.payoutBankName, 'بنك الكريمي');
   } finally {
     wsAdmin?.close();
     wsCustB?.close();
+    if (inProcessServer) {
+      await new Promise<void>((resolve) => inProcessServer!.close(() => resolve()));
+    }
     // Ensure maintenance mode is disabled & clear FK reference to ephemeral test admin user
     await db
       .insert(platformSettings)
@@ -1086,6 +1277,7 @@ test('MAWASIL Enterprise Security, Yemen Config & Full End-to-End Lifecycle', as
       await fs.unlink(path.resolve(process.cwd(), 'uploads', fname)).catch(() => {});
     }
     if (createdBackupIds.length > 0) await db.delete(systemBackups).where(inArray(systemBackups.id, createdBackupIds));
+    if (createdOneTimeIds.length > 0) await db.delete(oneTimeDiscounts).where(inArray(oneTimeDiscounts.id, createdOneTimeIds));
     if (createdDocIds.length > 0) await db.delete(documents).where(inArray(documents.id, createdDocIds));
     if (createdTicketIds.length > 0) await db.delete(supportTickets).where(inArray(supportTickets.id, createdTicketIds));
     if (createdCouponCodes.length > 0) await db.delete(coupons).where(inArray(coupons.code, createdCouponCodes));

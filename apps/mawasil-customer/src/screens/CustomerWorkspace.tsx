@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   Image,
   Modal,
   Platform,
@@ -15,14 +16,26 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Location from 'expo-location';
-import { apiRequest } from '../api/client';
 import {
+  apiRequest,
+  flushCustomerQueue,
+  getQueuedMutationsCount,
+  getStoredCart,
+  patchSensitiveProfile,
+  queueCustomerMutation,
+  setCachedUser,
+  setStoredCart,
+  verifySensitiveAction,
+} from '../api/client';
+import {
+  authenticateWithDeviceBiometrics,
   checkBiometricAvailability,
   disableDeviceBiometrics,
   enrollDeviceBiometrics,
   type BiometricAvailability,
 } from '../services/biometrics';
-import { COLORS, UI_IMAGES, formatYER, resolveCatalogImage } from '../theme';
+import { CustomerSupportCard } from '../components/CustomerSupportCard';
+import { COLORS, UI_IMAGES, formatYER, getCustomerTheme, resolveCatalogImage, type ThemeMode } from '../theme';
 import type {
   AuthUser,
   CategoryItem,
@@ -34,6 +47,7 @@ import type {
   OrderRecord,
   ProductItem,
   PromoBanner,
+  ReorderResponse,
   StoreItem,
   SupportTicket,
   WalletRecord,
@@ -53,7 +67,9 @@ interface CartLine {
 interface CustomerWorkspaceProps {
   user: AuthUser | null;
   lang: 'ar' | 'en';
+  themeMode: ThemeMode;
   onToggleLang: () => void;
+  onToggleTheme: () => void;
   onAuthenticated: (user: AuthUser) => void;
   onLogout: () => Promise<void>;
 }
@@ -74,18 +90,23 @@ const STATUS_AR: Record<string, string> = {
 export function CustomerWorkspace({
   user,
   lang,
+  themeMode,
   onToggleLang,
+  onToggleTheme,
   onAuthenticated,
   onLogout,
 }: CustomerWorkspaceProps) {
   const isAr = lang === 'ar';
   const t = useCallback((ar: string, en: string) => (isAr ? ar : en), [isAr]);
+  const theme = getCustomerTheme(themeMode);
 
   const [tab, setTab] = useState<TabKey>('home');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [bannerError, setBannerError] = useState('');
   const [bannerSuccess, setBannerSuccess] = useState('');
+  const toastAnim = useMemo(() => new Animated.Value(0), []);
+  const [queuedCount, setQueuedCount] = useState(0);
 
   const [zones, setZones] = useState<DeliveryZone[]>([]);
   const [stores, setStores] = useState<StoreItem[]>([]);
@@ -112,6 +133,7 @@ export function CustomerWorkspace({
   const [optionNote, setOptionNote] = useState('');
 
   const [cart, setCart] = useState<CartLine[]>([]);
+  const [cartHydrated, setCartHydrated] = useState(false);
   const [couponInput, setCouponInput] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'COD' | 'WALLET'>('COD');
@@ -155,11 +177,20 @@ export function CustomerWorkspace({
   const [chatText, setChatText] = useState('');
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewComment, setReviewComment] = useState('');
+  const [reorderPreview, setReorderPreview] = useState<ReorderResponse | null>(null);
 
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [addrFormVisible, setAddrFormVisible] = useState(false);
   const [editingProfile, setEditingProfile] = useState(false);
   const [profileForm, setProfileForm] = useState({ fullName: user?.fullName || '', phone: user?.phone || '' });
+  const [sensitiveModal, setSensitiveModal] = useState(false);
+  const [sensitiveForm, setSensitiveForm] = useState({
+    email: user?.email || '',
+    phone: user?.phone || '',
+    newPassword: '',
+    currentPassword: '',
+  });
+  const [savingSensitive, setSavingSensitive] = useState(false);
   const [ticketForm, setTicketForm] = useState({ subject: '', message: '' });
 
   const loadPublicCatalog = useCallback(async () => {
@@ -218,6 +249,11 @@ export function CustomerWorkspace({
 
   const refreshAll = useCallback(async () => {
     try {
+      const flushed = await flushCustomerQueue();
+      if (flushed > 0) {
+        setBannerSuccess(t(`تمت مزامنة ${flushed} إجراء محفوظ عند عودة الاتصال`, `Synced ${flushed} offline actions cleanly`));
+      }
+      setQueuedCount(await getQueuedMutationsCount());
       await Promise.all([loadPublicCatalog(), loadCustomerData()]);
     } catch (err) {
       setBannerError((err as Error).message);
@@ -225,7 +261,31 @@ export function CustomerWorkspace({
       setLoading(false);
       setRefreshing(false);
     }
-  }, [loadPublicCatalog, loadCustomerData]);
+  }, [loadPublicCatalog, loadCustomerData, t]);
+
+  useEffect(() => {
+    getStoredCart<CartLine>()
+      .then((saved) => {
+        if (saved.length > 0) setCart(saved);
+      })
+      .finally(() => setCartHydrated(true));
+  }, []);
+
+  useEffect(() => {
+    if (!cartHydrated) return;
+    setStoredCart(cart).catch(() => {});
+  }, [cart, cartHydrated]);
+
+  useEffect(() => {
+    if (!bannerError && !bannerSuccess) return;
+    toastAnim.setValue(0);
+    Animated.spring(toastAnim, { toValue: 1, useNativeDriver: true, friction: 8 }).start();
+    const timer = setTimeout(() => {
+      setBannerError('');
+      setBannerSuccess('');
+    }, 5500);
+    return () => clearTimeout(timer);
+  }, [bannerError, bannerSuccess, toastAnim]);
 
   useEffect(() => {
     refreshAll();
@@ -475,21 +535,34 @@ export function CustomerWorkspace({
     }
   };
 
+  const applyReorderPayload = (res: ReorderResponse) => {
+    setCart(
+      res.cartItems.map((it) => ({
+        store: res.store,
+        product: it.product,
+        quantity: it.quantity,
+        selectedOptionIds: it.selectedOptionIds || [],
+      })),
+    );
+    setReorderPreview(null);
+    setActiveOrderModal(null);
+    setSelectedStoreSlug(null);
+    setTab('cart');
+    setBannerSuccess(t('تمت إعادة تعبئة السلة من طلبك السابق!', 'Cart filled from previous order!'));
+  };
+
   const handleReorder = async (orderId: number) => {
     try {
-      const res = await apiRequest<{
-        store: StoreItem;
-        cartItems: Array<{ product: ProductItem; quantity: number; selectedOptionIds: string[] }>;
-      }>(`/api/customer/orders/${orderId}/reorder`, { method: 'POST' });
+      const res = await apiRequest<ReorderResponse>(`/api/customer/orders/${orderId}/reorder`, { method: 'POST' });
       if (!res.store || !res.cartItems?.length) {
         setBannerError(t('منتجات هذا الطلب غير متوفرة حالياً.', 'Items from this order are currently unavailable.'));
         return;
       }
-      setCart(res.cartItems.map((it) => ({ store: res.store, product: it.product, quantity: it.quantity, selectedOptionIds: it.selectedOptionIds || [] })));
-      setActiveOrderModal(null);
-      setSelectedStoreSlug(null);
-      setTab('cart');
-      setBannerSuccess(t('تمت إعادة تعبئة السلة من طلبك السابق!', 'Cart filled from previous order!'));
+      if (res.hasChanges || (res.priceChanges?.length ?? 0) > 0 || (res.unavailableItems?.length ?? 0) > 0) {
+        setReorderPreview(res);
+        return;
+      }
+      applyReorderPayload(res);
     } catch (err) {
       setBannerError((err as Error).message);
     }
@@ -631,16 +704,61 @@ export function CustomerWorkspace({
       setBannerError(t('أدخل عنوان التذكرة والتفاصيل.', 'Enter ticket subject and message.'));
       return;
     }
+    const payload = { subject: ticketForm.subject.trim(), message: ticketForm.message.trim(), priority: 'NORMAL' };
     try {
-      await apiRequest('/api/support/tickets', {
-        method: 'POST',
-        body: { subject: ticketForm.subject.trim(), message: ticketForm.message.trim(), priority: 'NORMAL' },
-      });
+      await apiRequest('/api/support/tickets', { method: 'POST', body: payload });
       setTicketForm({ subject: '', message: '' });
       setBannerSuccess(t('تم إرسال تذكرة الدعم الفني وسيرد الفريق المختص قريباً.', 'Support ticket submitted.'));
       await loadCustomerData();
     } catch (err) {
+      const msg = (err as Error).message || '';
+      if (msg.includes('مهلة') || msg.toLowerCase().includes('network') || msg.toLowerCase().includes('fetch')) {
+        await queueCustomerMutation({ path: '/api/support/tickets', method: 'POST', body: payload });
+        setQueuedCount(await getQueuedMutationsCount());
+        setTicketForm({ subject: '', message: '' });
+        setBannerSuccess(t('تم حفظ التذكرة محلياً وستُرسل تلقائياً فور توفر الإنترنت.', 'Ticket queued offline and will auto-send when back online.'));
+      } else {
+        setBannerError(msg);
+      }
+    }
+  };
+
+  const handleSaveSensitiveProfile = async (viaBiometric: boolean) => {
+    if (!user) return;
+    setBannerError('');
+    setSavingSensitive(true);
+    try {
+      let proofRes: { actionProof: string };
+      if (viaBiometric && bioAvail?.enrolledCred) {
+        const ok = await authenticateWithDeviceBiometrics(t('تحقق بالبصمة لتعديل البريد أو الجوال أو كلمة المرور', 'Verify biometrics to update sensitive account credentials'));
+        if (!ok) throw new Error(t('تم إلغاء التحقق بالبصمة.', 'Biometric check cancelled.'));
+        proofRes = await verifySensitiveAction({
+          deviceId: bioAvail.enrolledCred.deviceId,
+          deviceSecret: bioAvail.enrolledCred.deviceSecret,
+        });
+      } else {
+        if (!sensitiveForm.currentPassword) {
+          throw new Error(t('أدخل كلمة المرور الحالية لتأكيد هويتك.', 'Enter your current password to verify identity.'));
+        }
+        proofRes = await verifySensitiveAction({ currentPassword: sensitiveForm.currentPassword });
+      }
+      const updated = await patchSensitiveProfile<AuthUser>({
+        actionProof: proofRes.actionProof,
+        email: sensitiveForm.email.trim() || undefined,
+        phone: sensitiveForm.phone.trim() || undefined,
+        newPassword: sensitiveForm.newPassword.trim() || undefined,
+      });
+      if (updated.user) {
+        await setCachedUser(JSON.stringify(updated.user));
+        onAuthenticated(updated.user);
+      }
+      setSensitiveModal(false);
+      setSensitiveForm((s) => ({ ...s, currentPassword: '', newPassword: '' }));
+      setBannerSuccess(t('تم تحديث البيانات الحساسة وحمايتها بنجاح.', 'Sensitive profile credentials updated safely.'));
+    } catch (err) {
       setBannerError((err as Error).message);
+    } finally {
+      setSavingSensitive(false);
     }
   };
 
@@ -661,15 +779,27 @@ export function CustomerWorkspace({
     }
   };
 
+  const optionModalUnitTotal = useMemo(() => {
+    if (!optionProduct) return 0;
+    const base = Number(optionProduct.price || 0);
+    const extras = (optionProduct.optionsJson ?? [])
+      .filter((o) => optionSelections.includes(o.id))
+      .reduce((s, o) => s + Number(o.priceDelta || 0), 0);
+    return (base + extras) * optionQty;
+  }, [optionProduct, optionSelections, optionQty]);
+
   const totalCartCount = cart.reduce((s, c) => s + c.quantity, 0);
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right', 'bottom']}>
-      <StatusBar barStyle="light-content" backgroundColor={COLORS.obsidian} />
+    <SafeAreaView style={[styles.safeArea, { backgroundColor: theme.headerBg }]} edges={['top', 'left', 'right', 'bottom']}>
+      <StatusBar barStyle="light-content" backgroundColor={theme.headerBg} />
 
       {/* Top Navigation Bar */}
-      <View style={styles.header}>
+      <View style={[styles.header, { backgroundColor: theme.headerBg, borderBottomColor: theme.headerBorder }]}>
         <View style={styles.headerActions}>
+          <Pressable onPress={onToggleTheme} style={styles.headerPillBtn}>
+            <Text style={styles.headerPillText}>{themeMode === 'dark' ? '☀️' : '🌙'}</Text>
+          </Pressable>
           <Pressable onPress={onToggleLang} style={styles.headerPillBtn}>
             <Text style={styles.headerPillText}>{isAr ? 'EN' : 'عربي'}</Text>
           </Pressable>
@@ -680,27 +810,32 @@ export function CustomerWorkspace({
           </Pressable>
         </View>
         <View style={{ alignItems: isAr ? 'flex-end' : 'flex-start' }}>
-          <Text style={styles.headerBrand}>{t('مواصل للعملاء', 'MAWASIL Customer')}</Text>
+          <Text style={styles.headerBrand}>{t('وِصَال | WESAL', 'WESAL | وِصَال')}</Text>
           <Text style={styles.headerSub}>
             {user ? user.fullName : t('وضع التصفح الحر (زائر)', 'Guest Browsing Mode')}
+            {queuedCount > 0 ? ` · ⏳ ${queuedCount}` : ''}
           </Text>
         </View>
       </View>
 
       {/* Alerts */}
       {bannerError ? (
-        <Pressable onPress={() => setBannerError('')} style={styles.errBanner}>
-          <Text style={styles.errBannerText}>{bannerError}</Text>
-        </Pressable>
+        <Animated.View style={{ transform: [{ translateY: toastAnim.interpolate({ inputRange: [0, 1], outputRange: [-12, 0] }) }] }}>
+          <Pressable onPress={() => setBannerError('')} style={[styles.errBanner, { backgroundColor: theme.dangerBg }]}>
+            <Text style={[styles.errBannerText, { color: theme.danger }]}>{bannerError}</Text>
+          </Pressable>
+        </Animated.View>
       ) : null}
       {bannerSuccess ? (
-        <Pressable onPress={() => setBannerSuccess('')} style={styles.okBanner}>
-          <Text style={styles.okBannerText}>{bannerSuccess}</Text>
-        </Pressable>
+        <Animated.View style={{ transform: [{ translateY: toastAnim.interpolate({ inputRange: [0, 1], outputRange: [-12, 0] }) }] }}>
+          <Pressable onPress={() => setBannerSuccess('')} style={[styles.okBanner, { backgroundColor: theme.successBg }]}>
+            <Text style={[styles.okBannerText, { color: theme.success }]}>{bannerSuccess}</Text>
+          </Pressable>
+        </Animated.View>
       ) : null}
 
       {/* Main Content */}
-      <View style={styles.body}>
+      <View style={[styles.body, { backgroundColor: theme.bg }]}>
         {loading ? (
           <View style={styles.centerBox}>
             <ActivityIndicator size="large" color={COLORS.gold} />
@@ -735,7 +870,7 @@ export function CustomerWorkspace({
               onChangeText={setMenuSearch}
               placeholder={t('ابحث داخل قائمة هذا المتجر...', 'Search items in this menu...')}
               placeholderTextColor="#9CA3AF"
-              style={styles.searchInput}
+              style={[styles.searchInput, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, borderWidth: 1, color: theme.text }]}
             />
 
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.catChipsRow}>
@@ -772,13 +907,13 @@ export function CustomerWorkspace({
                     return `${p.nameAr} ${p.nameEn} ${p.descriptionAr} ${p.descriptionEn}`.toLowerCase().includes(q);
                   })
                   .map((product) => (
-                    <View key={product.id} style={styles.productCard}>
+                    <View key={product.id} style={[styles.productCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
                       <Image
                         source={resolveCatalogImage(product.imageUrl || storeDetail.store.imageUrl, storeDetail.store.type)}
                         style={styles.productImg}
                       />
                       <View style={styles.productInfo}>
-                        <Text style={styles.productName}>{isAr ? product.nameAr : product.nameEn}</Text>
+                        <Text style={[styles.productName, { color: theme.text }]}>{isAr ? product.nameAr : product.nameEn}</Text>
                         <Text style={styles.productDesc} numberOfLines={2}>
                           {isAr ? product.descriptionAr : product.descriptionEn}
                         </Text>
@@ -830,9 +965,9 @@ export function CustomerWorkspace({
             contentContainerStyle={styles.scrollPad}
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); refreshAll(); }} />}
           >
-            {/* Keeta Top Delivery Address Bar */}
-            <Pressable onPress={() => setTab(user ? 'account' : 'cart')} style={styles.addrQuickBar}>
-              <Text style={styles.addrQuickText} numberOfLines={1}>
+            {/* Top Delivery Address Bar */}
+            <Pressable onPress={() => setTab(user ? 'account' : 'cart')} style={[styles.addrQuickBar, { backgroundColor: theme.card, borderColor: theme.border }]}>
+              <Text style={[styles.addrQuickText, { color: theme.text }]} numberOfLines={1}>
                 📍 {t('التوصيل إلى:', 'Deliver to:')} {activeAddressLabel}
               </Text>
               <Text style={styles.linkGold}>{t('تغيير', 'Change')}</Text>
@@ -842,7 +977,7 @@ export function CustomerWorkspace({
             <View style={styles.homeHero}>
               <Image source={UI_IMAGES.hero} style={styles.homeHeroImg} />
               <View style={styles.homeHeroOverlay}>
-                <Text style={styles.heroBadge}>{t('مواصل الذهبية · ضمان الموعد وسرعة التوصيل', 'MAWASIL GOLD · ON-TIME GUARANTEE')}</Text>
+                <Text style={styles.heroBadge}>{t('وِصَال الذهبية | WESAL GOLD · ضمان الموعد وسرعة التوصيل', 'WESAL GOLD · ON-TIME GUARANTEE')}</Text>
                 <Text style={styles.homeHeroTitle}>
                   {t('مطاعم، تموينات، وصيدليات معتمدة لباب بيتك', 'Restaurants, Groceries & Pharmacies to Your Door')}
                 </Text>
@@ -850,13 +985,13 @@ export function CustomerWorkspace({
             </View>
 
             {/* Search & Filters */}
-            <View style={styles.searchCard}>
+            <View style={[styles.searchCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
               <TextInput
                 value={searchQ}
                 onChangeText={setSearchQ}
                 placeholder={t('ابحث عن مطعم، وجبة، صيدلية أو تموينات...', 'Search restaurants, dishes, pharmacy...')}
                 placeholderTextColor="#9CA3AF"
-                style={styles.searchInput}
+                style={[styles.searchInput, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, borderWidth: 1, color: theme.text }]}
               />
 
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.catChipsRow}>
@@ -950,21 +1085,22 @@ export function CustomerWorkspace({
             ) : null}
 
             {/* Store Grid */}
-            <Text style={styles.sectionHeading}>
+            <Text style={[styles.sectionHeading, { color: theme.text }]}>
               {t('المتاجر والمطاعم المعتمدة', 'Verified Stores & Restaurants')} ({displayedStores.length})
             </Text>
 
             {displayedStores.length === 0 ? (
-              <View style={styles.emptyCard}>
+              <View style={[styles.emptyCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
                 <Text style={styles.mutedText}>{t('لا توجد متاجر مطابقة للبحث الحالي.', 'No stores match the current filter.')}</Text>
               </View>
             ) : (
               <View style={styles.listGap}>
                 {displayedStores.map((store) => {
                   const isFav = favorites.some((f) => f.id === store.id);
-                  const etaMin = Math.max(15, Number(store.prepTimeMins || 20));
+                  const etaMin = Math.max(15, Number(store.prepTimeMins || 20) + Number(store.extraPrepMins || 0));
+                  const isBusy = store.loadStatus === 'BUSY' || store.loadStatus === 'VERY_BUSY';
                   return (
-                    <Pressable key={store.id} onPress={() => openStore(store.slug)} style={styles.storeCard}>
+                    <Pressable key={store.id} onPress={() => openStore(store.slug)} style={[styles.storeCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
                       <View style={styles.storeImgWrap}>
                         <Image source={resolveCatalogImage(store.imageUrl, store.type)} style={styles.storeCardImg} />
                         <Pressable onPress={() => toggleFavorite(store.id)} style={styles.favFloat}>
@@ -978,18 +1114,23 @@ export function CustomerWorkspace({
                       </View>
                       <View style={styles.storeCardBody}>
                         <View style={styles.storeMetaRow}>
-                          <Text style={styles.cityTag}>{store.city}</Text>
+                          <Text style={[styles.cityTag, { color: theme.muted }]}>{store.city}</Text>
                           <Text style={styles.ratingTag}>★ {store.ratingAvg}</Text>
-                          <Text style={[styles.openTag, (!store.isOpen || store.isTemporarilyClosed) && { color: COLORS.danger }]}>
+                          <Text style={[styles.openTag, (!store.isOpen || store.isTemporarilyClosed) && { color: theme.danger }]}>
                             {store.isOpen && !store.isTemporarilyClosed ? t('مفتوح الآن', 'Open') : t('مغلق', 'Closed')}
                           </Text>
+                          {isBusy ? (
+                            <Text style={{ color: theme.warning, fontSize: 11, fontWeight: '800' }}>
+                              · {store.loadStatus === 'VERY_BUSY' ? t('ذروة حالياً', 'Peak Load') : t('مزدحم', 'Busy')}
+                            </Text>
+                          ) : null}
                         </View>
-                        <Text style={styles.storeCardTitle}>{isAr ? store.nameAr : store.nameEn}</Text>
-                        <Text style={styles.descText} numberOfLines={2}>
+                        <Text style={[styles.storeCardTitle, { color: theme.text }]}>{isAr ? store.nameAr : store.nameEn}</Text>
+                        <Text style={[styles.descText, { color: theme.muted }]} numberOfLines={2}>
                           {isAr ? store.descriptionAr : store.descriptionEn}
                         </Text>
-                        <View style={styles.storeFooter}>
-                          <Text style={styles.feeLabel}>
+                        <View style={[styles.storeFooter, { borderTopColor: theme.border }]}>
+                          <Text style={[styles.feeLabel, { color: theme.muted }]}>
                             {t('التوصيل', 'Fee')}: {formatYER(store.deliveryFee, lang)} · {t('أدنى طلب', 'Min')}: {formatYER(store.minOrderAmount, lang)}
                           </Text>
                           <View style={styles.browsePill}>
@@ -1002,13 +1143,15 @@ export function CustomerWorkspace({
                 })}
               </View>
             )}
+
+            <CustomerSupportCard lang={lang} theme={theme} />
           </ScrollView>
         ) : tab === 'cart' ? (
           /* CART & CHECKOUT */
           <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollPad}>
-            <Text style={styles.sectionHeading}>{t('سلة المشتريات وإتمام الطلب', 'Cart & Checkout')}</Text>
+            <Text style={[styles.sectionHeading, { color: theme.text }]}>{t('سلة المشتريات وإتمام الطلب', 'Cart & Checkout')}</Text>
             {cart.length === 0 ? (
-              <View style={styles.emptyCard}>
+              <View style={[styles.emptyCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
                 <Text style={styles.mutedText}>{t('سلة المشتريات فارغة حالياً.', 'Your shopping cart is empty.')}</Text>
                 <Pressable onPress={() => setTab('home')} style={styles.primaryBtn}>
                   <Text style={styles.primaryBtnText}>{t('استعراض المطاعم والمتاجر', 'Browse Stores')}</Text>
@@ -1016,14 +1159,14 @@ export function CustomerWorkspace({
               </View>
             ) : (
               <View style={styles.listGap}>
-                <View style={styles.card}>
-                  <Text style={styles.cardTitle}>
+                <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                  <Text style={[styles.cardTitle, { color: theme.text }]}>
                     {t('الطلب من:', 'Ordering from:')} {isAr ? cart[0].store.nameAr : cart[0].store.nameEn}
                   </Text>
                   {cart.map((line, idx) => (
                     <View key={`${line.product.id}-${idx}`} style={styles.cartRow}>
                       <View style={{ flex: 1 }}>
-                        <Text style={styles.productName}>{isAr ? line.product.nameAr : line.product.nameEn}</Text>
+                        <Text style={[styles.productName, { color: theme.text }]}>{isAr ? line.product.nameAr : line.product.nameEn}</Text>
                         <Text style={styles.mutedText}>{formatYER(line.product.price, lang)}</Text>
                       </View>
                       <View style={styles.qtyRow}>
@@ -1039,8 +1182,8 @@ export function CustomerWorkspace({
                   ))}
                 </View>
 
-                <View style={styles.card}>
-                  <Text style={styles.cardTitle}>{t('عنوان التوصيل', 'Delivery Address')}</Text>
+                <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                  <Text style={[styles.cardTitle, { color: theme.text }]}>{t('عنوان التوصيل', 'Delivery Address')}</Text>
                   {addresses.map((addr) => (
                     <Pressable
                       key={addr.id}
@@ -1085,8 +1228,8 @@ export function CustomerWorkspace({
                   ) : null}
                 </View>
 
-                <View style={styles.card}>
-                  <Text style={styles.cardTitle}>{t('الدفع وكود الخصم', 'Payment & Promo Code')}</Text>
+                <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                  <Text style={[styles.cardTitle, { color: theme.text }]}>{t('الدفع وكود الخصم', 'Payment & Promo Code')}</Text>
                   <View style={styles.payRow}>
                     <Pressable
                       onPress={() => setPaymentMethod('COD')}
@@ -1138,8 +1281,8 @@ export function CustomerWorkspace({
                       value={couponInput}
                       onChangeText={setCouponInput}
                       autoCapitalize="characters"
-                      placeholder={t('كود الخصم (مثل MAWASIL15)', 'Coupon code (e.g. MAWASIL15)')}
-                      style={[styles.input, { flex: 1 }]}
+                      placeholder={t('كود الخصم (مثل WESAL15)', 'Coupon code (e.g. WESAL15)')}
+                      style={[styles.input, { flex: 1, backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
                     />
                     <Pressable
                       onPress={() => {
@@ -1184,7 +1327,7 @@ export function CustomerWorkspace({
                       </View>
                     ) : null}
                     <View style={styles.summaryRow}>
-                      <Text style={styles.cardTitle}>{t('الإجمالي النهائي', 'Final Total')}</Text>
+                      <Text style={[styles.cardTitle, { color: theme.text }]}>{t('الإجمالي النهائي', 'Final Total')}</Text>
                       <Text style={styles.totalGold}>{formatYER(cartSummary.total, lang)}</Text>
                     </View>
                   </View>
@@ -1209,16 +1352,16 @@ export function CustomerWorkspace({
             contentContainerStyle={styles.scrollPad}
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); refreshAll(); }} />}
           >
-            <Text style={styles.sectionHeading}>{t('طلباتي وتتبع التوصيل', 'My Orders & Live Tracking')}</Text>
+            <Text style={[styles.sectionHeading, { color: theme.text }]}>{t('طلباتي وتتبع التوصيل', 'My Orders & Live Tracking')}</Text>
             {!user ? (
-              <View style={styles.emptyCard}>
+              <View style={[styles.emptyCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
                 <Text style={styles.mutedText}>{t('سجل الدخول لمتابعة طلباتك المباشرة ورمز التسليم.', 'Sign in to view active orders and OTP codes.')}</Text>
                 <Pressable onPress={() => setShowAuthModal(true)} style={styles.primaryBtn}>
                   <Text style={styles.primaryBtnText}>{t('تسجيل الدخول / حساب جديد', 'Sign In / Register')}</Text>
                 </Pressable>
               </View>
             ) : orders.length === 0 ? (
-              <View style={styles.emptyCard}>
+              <View style={[styles.emptyCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
                 <Text style={styles.mutedText}>{t('لا توجد طلبات حتى الآن.', 'No orders placed yet.')}</Text>
               </View>
             ) : (
@@ -1234,13 +1377,13 @@ export function CustomerWorkspace({
                           ? 4
                           : 0;
                   return (
-                    <Pressable key={ord.id} onPress={() => openOrderDetails(ord)} style={styles.card}>
+                    <Pressable key={ord.id} onPress={() => openOrderDetails(ord)} style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
                       <View style={styles.orderHeader}>
                         <Text style={styles.orderNum}>#{ord.orderNumber}</Text>
                         <Text style={styles.statusBadge}>{isAr ? STATUS_AR[ord.status] || ord.status : ord.status}</Text>
                       </View>
-                      <Text style={styles.cardTitle}>
-                        {ord.store ? (isAr ? ord.store.nameAr : ord.store.nameEn) : t('متجر مواصل', 'MAWASIL Store')}
+                      <Text style={[styles.cardTitle, { color: theme.text }]}>
+                        {ord.store ? (isAr ? ord.store.nameAr : ord.store.nameEn) : t('متجر وِصَال', 'WESAL Store')}
                       </Text>
                       {stepIdx > 0 ? (
                         <View style={styles.stepperRow}>
@@ -1284,25 +1427,25 @@ export function CustomerWorkspace({
         ) : tab === 'favorites' ? (
           /* FAVORITES TAB */
           <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollPad}>
-            <Text style={styles.sectionHeading}>{t('المتاجر المفضلة', 'Favorite Stores')}</Text>
+            <Text style={[styles.sectionHeading, { color: theme.text }]}>{t('المتاجر المفضلة', 'Favorite Stores')}</Text>
             {!user ? (
-              <View style={styles.emptyCard}>
+              <View style={[styles.emptyCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
                 <Text style={styles.mutedText}>{t('سجل الدخول لحفظ متاجرك ومطاعمك المفضلة.', 'Sign in to save favorite stores.')}</Text>
                 <Pressable onPress={() => setShowAuthModal(true)} style={styles.primaryBtn}>
                   <Text style={styles.primaryBtnText}>{t('تسجيل الدخول', 'Sign In')}</Text>
                 </Pressable>
               </View>
             ) : favorites.length === 0 ? (
-              <View style={styles.emptyCard}>
+              <View style={[styles.emptyCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
                 <Text style={styles.mutedText}>{t('لم تضف أي متجر إلى المفضلة بعد.', 'No favorite stores added yet.')}</Text>
               </View>
             ) : (
               <View style={styles.listGap}>
                 {favorites.map((st) => (
-                  <Pressable key={st.id} onPress={() => openStore(st.slug)} style={styles.productCard}>
+                  <Pressable key={st.id} onPress={() => openStore(st.slug)} style={[styles.productCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
                     <Image source={resolveCatalogImage(st.imageUrl, st.type)} style={styles.productImg} />
                     <View style={styles.productInfo}>
-                      <Text style={styles.productName}>{isAr ? st.nameAr : st.nameEn}</Text>
+                      <Text style={[styles.productName, { color: theme.text }]}>{isAr ? st.nameAr : st.nameEn}</Text>
                       <Text style={styles.mutedText}>
                         {st.city} · ★ {st.ratingAvg}
                       </Text>
@@ -1320,9 +1463,9 @@ export function CustomerWorkspace({
         ) : (
           /* ACCOUNT & WALLET & BIOMETRICS & TICKETS */
           <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollPad}>
-            <Text style={styles.sectionHeading}>{t('حسابي والمحفظة والأمان', 'Account, Wallet & Security')}</Text>
+            <Text style={[styles.sectionHeading, { color: theme.text }]}>{t('حسابي والمحفظة والأمان', 'Account, Wallet & Security')}</Text>
             {!user ? (
-              <View style={styles.emptyCard}>
+              <View style={[styles.emptyCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
                 <Text style={styles.mutedText}>{t('سجل الدخول للوصول للمحفظة والعناوين والبصمة وتذاكر الدعم.', 'Sign in to manage wallet, addresses, biometrics & support.')}</Text>
                 <Pressable onPress={() => setShowAuthModal(true)} style={styles.primaryBtn}>
                   <Text style={styles.primaryBtnText}>{t('دخول / إنشاء حساب عميل', 'Sign In / Register Customer')}</Text>
@@ -1330,10 +1473,10 @@ export function CustomerWorkspace({
               </View>
             ) : (
               <View style={styles.listGap}>
-                <View style={styles.card}>
+                <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
                   <View style={styles.orderHeader}>
                     <View>
-                      <Text style={styles.cardTitle}>{user.fullName}</Text>
+                      <Text style={[styles.cardTitle, { color: theme.text }]}>{user.fullName}</Text>
                       <Text style={styles.mutedText}>{user.email}</Text>
                       {user.phone ? <Text style={styles.mutedText}>{user.phone}</Text> : null}
                     </View>
@@ -1352,24 +1495,40 @@ export function CustomerWorkspace({
                         value={profileForm.fullName}
                         onChangeText={(v) => setProfileForm({ ...profileForm, fullName: v })}
                         placeholder={t('الاسم الكامل', 'Full Name')}
-                        style={styles.input}
+                        style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
                       />
                       <TextInput
                         value={profileForm.phone}
                         onChangeText={(v) => setProfileForm({ ...profileForm, phone: v })}
                         placeholder={t('رقم الجوال', 'Phone')}
-                        style={styles.input}
+                        style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
                       />
                       <Pressable onPress={saveProfileEdits} style={styles.primaryBtn}>
                         <Text style={styles.primaryBtnText}>{t('حفظ التعديلات', 'Save Profile')}</Text>
                       </Pressable>
                     </View>
                   ) : null}
+                  <Pressable
+                    onPress={() => {
+                      setSensitiveForm({
+                        email: user.email || '',
+                        phone: user.phone || '',
+                        newPassword: '',
+                        currentPassword: '',
+                      });
+                      setSensitiveModal(true);
+                    }}
+                    style={[styles.secondaryBtn, { marginTop: 6 }]}
+                  >
+                    <Text style={styles.secondaryBtnText}>
+                      🔒 {t('تعديل البريد أو الجوال أو كلمة المرور (محمي)', 'Sensitive Email / Phone / Password Settings')}
+                    </Text>
+                  </Pressable>
                 </View>
 
                 {/* Wallet */}
                 <View style={styles.walletCard}>
-                  <Text style={styles.walletLabel}>{t('رصيد محفظة مواصل', 'MAWASIL Wallet Balance')}</Text>
+                  <Text style={styles.walletLabel}>{t('رصيد محفظة وِصَال', 'WESAL Wallet Balance')}</Text>
                   <Text style={styles.walletBalance}>{formatYER(wallet?.balance ?? 0, lang)}</Text>
                   {walletTxs.slice(0, 3).map((tx) => (
                     <Text key={tx.id} style={styles.walletTx}>
@@ -1492,6 +1651,8 @@ export function CustomerWorkspace({
                   </View>
                 ) : null}
 
+                <CustomerSupportCard lang={lang} theme={theme} />
+
                 <Pressable onPress={onLogout} style={styles.logoutBtn}>
                   <Text style={styles.logoutBtnText}>{t('تسجيل الخروج من الحساب', 'Sign Out')}</Text>
                 </Pressable>
@@ -1502,7 +1663,7 @@ export function CustomerWorkspace({
       </View>
 
       {/* Bottom Tab Navigation */}
-      <View style={styles.tabBar}>
+      <View style={[styles.tabBar, { backgroundColor: theme.tabBg, borderTopColor: theme.border }]}>
         {(
           [
             { key: 'home', ar: 'الرئيسية', en: 'Stores' },
@@ -1531,16 +1692,16 @@ export function CustomerWorkspace({
       </View>
 
       {/* Product Options & Quantity Modal */}
-      <Modal visible={Boolean(optionProduct)} transparent animationType="slide">
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalSheet}>
-            <Text style={styles.cardTitle}>{isAr ? optionProduct?.nameAr : optionProduct?.nameEn}</Text>
-            <Text style={styles.mutedText}>
+      <Modal visible={Boolean(optionProduct)} transparent animationType="slide" onRequestClose={() => setOptionProduct(null)}>
+        <Pressable onPress={() => setOptionProduct(null)} style={styles.modalBackdrop}>
+          <Pressable onPress={(e) => e.stopPropagation()} style={[styles.modalSheet, { backgroundColor: theme.card }]}>
+            <Text style={[styles.cardTitle, { color: theme.text }]}>{isAr ? optionProduct?.nameAr : optionProduct?.nameEn}</Text>
+            <Text style={[styles.mutedText, { color: theme.muted }]}>
               {optionProduct ? (isAr ? optionProduct.descriptionAr : optionProduct.descriptionEn) : ''}
             </Text>
             {(optionProduct?.optionsJson?.length ?? 0) > 0 ? (
               <>
-                <Text style={styles.label}>{t('اختر الإضافات الاختيارية:', 'Select optional add-ons:')}</Text>
+                <Text style={[styles.label, { color: theme.text }]}>{t('اختر الإضافات الاختيارية:', 'Select optional add-ons:')}</Text>
                 {(optionProduct?.optionsJson ?? []).map((opt) => {
                   const checked = optionSelections.includes(opt.id);
                   return (
@@ -1551,32 +1712,41 @@ export function CustomerWorkspace({
                           prev.includes(opt.id) ? prev.filter((id) => id !== opt.id) : [...prev, opt.id],
                         )
                       }
-                      style={[styles.addrOption, checked && styles.addrOptionActive]}
+                      style={[
+                        styles.addrOption,
+                        { backgroundColor: theme.cardAlt, borderColor: checked ? theme.gold : theme.border },
+                        checked && { backgroundColor: theme.goldSoft },
+                      ]}
                     >
-                      <Text style={styles.addrTitle}>{isAr ? opt.nameAr : opt.nameEn}</Text>
-                      <Text style={styles.priceText}>+{formatYER(opt.priceDelta, lang)}</Text>
+                      <Text style={[styles.addrTitle, { color: theme.text }]}>{isAr ? opt.nameAr : opt.nameEn}</Text>
+                      <Text style={[styles.priceText, { color: theme.gold }]}>+{formatYER(opt.priceDelta, lang)}</Text>
                     </Pressable>
                   );
                 })}
               </>
             ) : null}
             <View style={styles.summaryRow}>
-              <Text style={styles.label}>{t('الكمية المطلوبة:', 'Quantity:')}</Text>
+              <Text style={[styles.label, { color: theme.text }]}>{t('الكمية المطلوبة:', 'Quantity:')}</Text>
               <View style={styles.qtyRow}>
-                <Pressable onPress={() => setOptionQty((q) => Math.max(1, q - 1))} style={styles.qtyBtn}>
-                  <Text style={styles.qtyBtnText}>−</Text>
+                <Pressable onPress={() => setOptionQty((q) => Math.max(1, q - 1))} style={[styles.qtyBtn, { backgroundColor: theme.cardAlt }]}>
+                  <Text style={[styles.qtyBtnText, { color: theme.text }]}>−</Text>
                 </Pressable>
-                <Text style={styles.qtyVal}>{optionQty}</Text>
-                <Pressable onPress={() => setOptionQty((q) => q + 1)} style={styles.qtyBtn}>
-                  <Text style={styles.qtyBtnText}>+</Text>
+                <Text style={[styles.qtyVal, { color: theme.text }]}>{optionQty}</Text>
+                <Pressable onPress={() => setOptionQty((q) => q + 1)} style={[styles.qtyBtn, { backgroundColor: theme.cardAlt }]}>
+                  <Text style={[styles.qtyBtnText, { color: theme.text }]}>+</Text>
                 </Pressable>
               </View>
+            </View>
+            <View style={styles.summaryRow}>
+              <Text style={[styles.mutedText, { color: theme.muted }]}>{t('إجمالي الصنف المختار:', 'Selected Item Total:')}</Text>
+              <Text style={styles.totalGold}>{formatYER(optionModalUnitTotal, lang)}</Text>
             </View>
             <TextInput
               value={optionNote}
               onChangeText={setOptionNote}
               placeholder={t('ملاحظات خاصة لهذا الصنف (مثال: بدون بصل)', 'Item instructions (optional)')}
-              style={styles.input}
+              placeholderTextColor="#9CA3AF"
+              style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
             />
             <View style={styles.payRow}>
               <Pressable onPress={() => setOptionProduct(null)} style={styles.secondaryBtn}>
@@ -1591,99 +1761,229 @@ export function CustomerWorkspace({
                 }}
                 style={[styles.primaryBtn, { flex: 1 }]}
               >
-                <Text style={styles.primaryBtnText}>{t(`إضافة (${optionQty}) للسلة`, `Add (${optionQty}) to Cart`)}</Text>
+                <Text style={styles.primaryBtnText}>
+                  {t(`إضافة (${optionQty}) · ${formatYER(optionModalUnitTotal, lang)}`, `Add (${optionQty}) · ${formatYER(optionModalUnitTotal, lang)}`)}
+                </Text>
               </Pressable>
             </View>
-          </View>
-        </View>
+          </Pressable>
+        </Pressable>
       </Modal>
 
-      {/* Order Detail, Live Tracking & Chat Modal */}
-      <Modal visible={Boolean(activeOrderModal)} transparent animationType="slide">
-        <View style={styles.modalBackdrop}>
-          <ScrollView style={styles.modalSheetScroll} contentContainerStyle={{ gap: 10 }}>
-            <Text style={styles.cardTitle}>
-              {t('تفاصيل الطلب', 'Order')} #{activeOrderModal?.orderNumber}
-            </Text>
-            <Text style={styles.statusBadge}>
-              {isAr ? STATUS_AR[activeOrderModal?.status || ''] || activeOrderModal?.status : activeOrderModal?.status}
-            </Text>
-            {activeOrderModal?.driver ? (
-              <View style={styles.addrOption}>
-                <Text style={styles.addrTitle}>
-                  {t('المندوب:', 'Courier:')} {activeOrderModal.driver.fullName} · {activeOrderModal.driver.phone}
-                </Text>
-                <Text style={styles.mutedText}>
-                  {activeOrderModal.driver.vehicleType} ({activeOrderModal.driver.plateNumber})
-                  {activeOrderModal.driver.currentLat !== null
-                    ? ` · GPS (${activeOrderModal.driver.currentLat?.toFixed(4)}, ${activeOrderModal.driver.currentLng?.toFixed(4)})`
-                    : ''}
-                </Text>
-              </View>
-            ) : null}
-
-            <Text style={styles.label}>{t('محادثة الطلب المباشرة', 'Order Chat')}</Text>
-            <View style={styles.chatBox}>
-              {orderMessages.length === 0 ? (
-                <Text style={styles.mutedText}>{t('لا توجد رسائل بعد.', 'No messages yet.')}</Text>
-              ) : (
-                orderMessages.map((m) => (
-                  <View key={m.id} style={styles.chatBubble}>
-                    <Text style={styles.chatSender}>{m.senderName}</Text>
-                    <Text style={styles.chatMsg}>{m.message}</Text>
-                  </View>
-                ))
-              )}
-            </View>
-            <View style={styles.payRow}>
-              <TextInput
-                value={chatText}
-                onChangeText={setChatText}
-                placeholder={t('أرسل رسالة للمندوب أو المتجر...', 'Message courier or store...')}
-                style={[styles.input, { flex: 1 }]}
-              />
-              <Pressable onPress={sendOrderChat} style={styles.addBtn}>
-                <Text style={styles.addBtnText}>{t('إرسال', 'Send')}</Text>
-              </Pressable>
-            </View>
-
-            {activeOrderModal?.status === 'PENDING' ? (
-              <Pressable onPress={() => activeOrderModal && cancelOrder(activeOrderModal.id)} style={styles.logoutBtn}>
-                <Text style={styles.logoutBtnText}>{t('إلغاء الطلب', 'Cancel Order')}</Text>
-              </Pressable>
-            ) : null}
-
-            {activeOrderModal?.status === 'DELIVERED' ? (
-              <View style={styles.card}>
-                <Text style={styles.cardTitle}>{t('تقييم التجربة (من 1 إلى 5)', 'Rate Your Order')}</Text>
-                <View style={styles.payRow}>
-                  {[1, 2, 3, 4, 5].map((n) => (
-                    <Pressable
-                      key={n}
-                      onPress={() => setReviewRating(n)}
-                      style={[styles.chip, reviewRating === n && styles.chipActive]}
-                    >
-                      <Text style={[styles.chipText, reviewRating === n && styles.chipTextActive]}>{n} ★</Text>
-                    </Pressable>
-                  ))}
+      {/* Order Detail, Live Tracking, Proofs & Support Modal */}
+      <Modal visible={Boolean(activeOrderModal)} transparent animationType="slide" onRequestClose={() => setActiveOrderModal(null)}>
+        <Pressable onPress={() => setActiveOrderModal(null)} style={styles.modalBackdrop}>
+          <Pressable onPress={(e) => e.stopPropagation()} style={[styles.modalSheetScroll, { backgroundColor: theme.card }]}>
+            <ScrollView contentContainerStyle={{ gap: 10 }}>
+              <Text style={[styles.cardTitle, { color: theme.text }]}>
+                {t('تفاصيل الطلب', 'Order')} #{activeOrderModal?.orderNumber}
+              </Text>
+              <Text style={styles.statusBadge}>
+                {isAr ? STATUS_AR[activeOrderModal?.status || ''] || activeOrderModal?.status : activeOrderModal?.status}
+              </Text>
+              {activeOrderModal?.driver ? (
+                <View style={[styles.addrOption, { backgroundColor: theme.cardAlt, borderColor: theme.border }]}>
+                  <Text style={[styles.addrTitle, { color: theme.text }]}>
+                    {t('المندوب:', 'Courier:')} {activeOrderModal.driver.fullName} · {activeOrderModal.driver.phone}
+                  </Text>
+                  <Text style={[styles.mutedText, { color: theme.muted }]}>
+                    {activeOrderModal.driver.vehicleType} ({activeOrderModal.driver.plateNumber})
+                    {activeOrderModal.driver.currentLat !== null
+                      ? ` · GPS (${activeOrderModal.driver.currentLat?.toFixed(4)}, ${activeOrderModal.driver.currentLng?.toFixed(4)})`
+                      : ''}
+                  </Text>
+                  {activeOrderModal.driver.lastLocationAt ? (
+                    <Text style={[styles.mutedText, { color: theme.gold }]}>
+                      🕒 {t('آخر تحديث للموقع:', 'Last GPS sync:')} {new Date(activeOrderModal.driver.lastLocationAt).toLocaleTimeString()}
+                    </Text>
+                  ) : null}
                 </View>
+              ) : null}
+
+              {activeOrderModal?.pickupProofUrl || activeOrderModal?.proofOfDeliveryUrl ? (
+                <View style={{ flexDirection: 'row', gap: 10 }}>
+                  {activeOrderModal.pickupProofUrl ? (
+                    <View style={{ flex: 1, gap: 4 }}>
+                      <Text style={[styles.mutedText, { color: theme.muted }]}>{t('إثبات الاستلام من المتجر', 'Pickup Proof')}</Text>
+                      <Image source={{ uri: activeOrderModal.pickupProofUrl }} style={{ height: 90, borderRadius: 10, backgroundColor: theme.cardAlt }} />
+                    </View>
+                  ) : null}
+                  {activeOrderModal.proofOfDeliveryUrl ? (
+                    <View style={{ flex: 1, gap: 4 }}>
+                      <Text style={[styles.mutedText, { color: theme.muted }]}>{t('إثبات التسليم للعميل', 'Delivery Proof')}</Text>
+                      <Image source={{ uri: activeOrderModal.proofOfDeliveryUrl }} style={{ height: 90, borderRadius: 10, backgroundColor: theme.cardAlt }} />
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
+
+              <Text style={[styles.label, { color: theme.text }]}>{t('محادثة الطلب المباشرة', 'Order Chat')}</Text>
+              <View style={[styles.chatBox, { backgroundColor: theme.cardAlt }]}>
+                {orderMessages.length === 0 ? (
+                  <Text style={[styles.mutedText, { color: theme.muted }]}>{t('لا توجد رسائل بعد.', 'No messages yet.')}</Text>
+                ) : (
+                  orderMessages.map((m) => (
+                    <View key={m.id} style={[styles.chatBubble, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                      <Text style={styles.chatSender}>{m.senderName}</Text>
+                      <Text style={[styles.chatMsg, { color: theme.text }]}>{m.message}</Text>
+                    </View>
+                  ))
+                )}
+              </View>
+              <View style={styles.payRow}>
                 <TextInput
-                  value={reviewComment}
-                  onChangeText={setReviewComment}
-                  placeholder={t('تعليقك على الجودة وسرعة التوصيل', 'Optional feedback...')}
-                  style={styles.input}
+                  value={chatText}
+                  onChangeText={setChatText}
+                  placeholder={t('أرسل رسالة للمندوب أو المتجر...', 'Message courier or store...')}
+                  placeholderTextColor="#9CA3AF"
+                  style={[styles.input, { flex: 1, backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
                 />
-                <Pressable onPress={() => submitReview(activeOrderModal.id)} style={styles.primaryBtn}>
-                  <Text style={styles.primaryBtnText}>{t('إرسال التقييم', 'Submit Rating')}</Text>
+                <Pressable onPress={sendOrderChat} style={styles.addBtn}>
+                  <Text style={styles.addBtnText}>{t('إرسال', 'Send')}</Text>
                 </Pressable>
               </View>
-            ) : null}
 
-            <Pressable onPress={() => setActiveOrderModal(null)} style={styles.secondaryBtn}>
-              <Text style={styles.secondaryBtnText}>{t('إغلاق', 'Close')}</Text>
-            </Pressable>
-          </ScrollView>
-        </View>
+              <Pressable
+                onPress={() => {
+                  const ord = activeOrderModal;
+                  setActiveOrderModal(null);
+                  if (ord) {
+                    setTicketForm({
+                      subject: t(`بلاغ / استفسار حول الطلب #${ord.orderNumber}`, `Issue with Order #${ord.orderNumber}`),
+                      message: '',
+                    });
+                    setTab('account');
+                  }
+                }}
+                style={styles.secondaryBtn}
+              >
+                <Text style={styles.secondaryBtnText}>🎧 {t('فتح تذكرة دعم لهذا الطلب', 'Open Support Ticket for This Order')}</Text>
+              </Pressable>
+
+              {activeOrderModal?.status === 'PENDING' ? (
+                <Pressable onPress={() => activeOrderModal && cancelOrder(activeOrderModal.id)} style={styles.logoutBtn}>
+                  <Text style={styles.logoutBtnText}>{t('إلغاء الطلب', 'Cancel Order')}</Text>
+                </Pressable>
+              ) : null}
+
+              {activeOrderModal?.status === 'DELIVERED' ? (
+                <View style={[styles.card, { backgroundColor: theme.cardAlt, borderColor: theme.border }]}>
+                  <Text style={[styles.cardTitle, { color: theme.text }]}>{t('تقييم التجربة (من 1 إلى 5)', 'Rate Your Order')}</Text>
+                  <View style={styles.payRow}>
+                    {[1, 2, 3, 4, 5].map((n) => (
+                      <Pressable
+                        key={n}
+                        onPress={() => setReviewRating(n)}
+                        style={[styles.chip, reviewRating === n && styles.chipActive]}
+                      >
+                        <Text style={[styles.chipText, reviewRating === n && styles.chipTextActive]}>{n} ★</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                  <TextInput
+                    value={reviewComment}
+                    onChangeText={setReviewComment}
+                    placeholder={t('تعليقك على الجودة وسرعة التوصيل', 'Optional feedback...')}
+                    placeholderTextColor="#9CA3AF"
+                    style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
+                  />
+                  <Pressable onPress={() => submitReview(activeOrderModal.id)} style={styles.primaryBtn}>
+                    <Text style={styles.primaryBtnText}>{t('إرسال التقييم', 'Submit Rating')}</Text>
+                  </Pressable>
+                </View>
+              ) : null}
+
+              <Pressable onPress={() => setActiveOrderModal(null)} style={styles.secondaryBtn}>
+                <Text style={styles.secondaryBtnText}>{t('إغلاق', 'Close')}</Text>
+              </Pressable>
+            </ScrollView>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* Reorder Price & Availability Diff Modal */}
+      <Modal visible={Boolean(reorderPreview)} transparent animationType="fade" onRequestClose={() => setReorderPreview(null)}>
+        <Pressable onPress={() => setReorderPreview(null)} style={styles.modalBackdrop}>
+          <Pressable onPress={(e) => e.stopPropagation()} style={[styles.modalSheet, { backgroundColor: theme.card }]}>
+            <Text style={[styles.cardTitle, { color: theme.text }]}>{t('تنبيه تحديث أسعار أو توفر الأصناف', 'Reorder Price & Availability Changes')}</Text>
+            {(reorderPreview?.priceChanges ?? []).map((pc) => (
+              <View key={pc.productId} style={[styles.addrOption, { backgroundColor: theme.cardAlt, borderColor: theme.gold }]}>
+                <Text style={[styles.addrTitle, { color: theme.text }]}>{isAr ? pc.nameAr : pc.nameEn}</Text>
+                <Text style={[styles.mutedText, { color: theme.muted }]}>
+                  {formatYER(pc.oldUnitPrice, lang)} ➔ {formatYER(pc.newUnitPrice, lang)}
+                </Text>
+              </View>
+            ))}
+            {(reorderPreview?.unavailableItems ?? []).map((un) => (
+              <View key={un.productId} style={[styles.addrOption, { backgroundColor: theme.dangerBg, borderColor: theme.danger }]}>
+                <Text style={[styles.addrTitle, { color: theme.danger }]}>
+                  {isAr ? un.nameAr : un.nameEn} ({t('غير متوفر حالياً', 'Unavailable')})
+                </Text>
+              </View>
+            ))}
+            <View style={styles.payRow}>
+              <Pressable onPress={() => setReorderPreview(null)} style={styles.secondaryBtn}>
+                <Text style={styles.secondaryBtnText}>{t('إلغاء', 'Cancel')}</Text>
+              </Pressable>
+              <Pressable onPress={() => reorderPreview && applyReorderPayload(reorderPreview)} style={[styles.primaryBtn, { flex: 1 }]}>
+                <Text style={styles.primaryBtnText}>{t('متابعة وتعبئة السلة بالأسعار الحالية', 'Confirm & Refill Cart')}</Text>
+              </Pressable>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* Sensitive Credentials Modal (Step-Up Verification) */}
+      <Modal visible={sensitiveModal} transparent animationType="slide" onRequestClose={() => setSensitiveModal(false)}>
+        <Pressable onPress={() => setSensitiveModal(false)} style={styles.modalBackdrop}>
+          <Pressable onPress={(e) => e.stopPropagation()} style={[styles.modalSheet, { backgroundColor: theme.card }]}>
+            <Text style={[styles.cardTitle, { color: theme.text }]}>{t('تعديل البريد والجوال وكلمة المرور (تحقق أمني)', 'Protected Credential Update')}</Text>
+            <TextInput
+              value={sensitiveForm.email}
+              onChangeText={(v) => setSensitiveForm({ ...sensitiveForm, email: v })}
+              autoCapitalize="none"
+              placeholder={t('البريد الإلكتروني الجديد', 'Email')}
+              placeholderTextColor="#9CA3AF"
+              style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
+            />
+            <TextInput
+              value={sensitiveForm.phone}
+              onChangeText={(v) => setSensitiveForm({ ...sensitiveForm, phone: v })}
+              placeholder={t('رقم الجوال الجديد', 'Phone')}
+              placeholderTextColor="#9CA3AF"
+              style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
+            />
+            <TextInput
+              value={sensitiveForm.newPassword}
+              onChangeText={(v) => setSensitiveForm({ ...sensitiveForm, newPassword: v })}
+              secureTextEntry
+              placeholder={t('كلمة المرور الجديدة (اختياري)', 'New password (optional)')}
+              placeholderTextColor="#9CA3AF"
+              style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
+            />
+            <TextInput
+              value={sensitiveForm.currentPassword}
+              onChangeText={(v) => setSensitiveForm({ ...sensitiveForm, currentPassword: v })}
+              secureTextEntry
+              placeholder={t('كلمة المرور الحالية للتأكيد', 'Current password to confirm')}
+              placeholderTextColor="#9CA3AF"
+              style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
+            />
+            <View style={styles.payRow}>
+              <Pressable onPress={() => setSensitiveModal(false)} style={styles.secondaryBtn}>
+                <Text style={styles.secondaryBtnText}>{t('إلغاء', 'Cancel')}</Text>
+              </Pressable>
+              <Pressable onPress={() => handleSaveSensitiveProfile(false)} disabled={savingSensitive} style={[styles.primaryBtn, { flex: 1 }]}>
+                <Text style={styles.primaryBtnText}>{savingSensitive ? '...' : t('حفظ بكلمة المرور', 'Save via Password')}</Text>
+              </Pressable>
+            </View>
+            {bioAvail?.isEnrolled && bioAvail.enrolledCred ? (
+              <Pressable onPress={() => handleSaveSensitiveProfile(true)} disabled={savingSensitive} style={styles.secondaryBtn}>
+                <Text style={styles.secondaryBtnText}>🔐 {t('تأكيد وحفظ بالبصمة', 'Confirm & Save via Biometrics')}</Text>
+              </Pressable>
+            ) : null}
+          </Pressable>
+        </Pressable>
       </Modal>
 
       {/* Sign-In Modal for Guests */}
@@ -1691,7 +1991,9 @@ export function CustomerWorkspace({
         <View style={{ flex: 1 }}>
           <AuthGate
             lang={lang}
+            themeMode={themeMode}
             onToggleLang={onToggleLang}
+            onToggleTheme={onToggleTheme}
             onAuthenticated={(u) => {
               setShowAuthModal(false);
               onAuthenticated(u);

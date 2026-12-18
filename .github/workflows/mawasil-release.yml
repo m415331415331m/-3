@@ -1,4 +1,4 @@
-name: MAWASIL GOLD — Stable Release Build
+name: وِصَال | WESAL — Stable Release Build
 
 on:
   workflow_dispatch:
@@ -40,7 +40,7 @@ jobs:
           set -o pipefail
           npx tsx --test src/core/*.test.ts src/server/*.test.ts | tee unit-test-output.txt
           {
-            echo "# MAWASIL GOLD — CI Verification & Test Report"
+            echo "# وِصَال | WESAL — CI Verification & Test Report"
             echo ""
             echo "- Commit: \`${{ github.sha }}\`"
             echo "- Ref: \`${{ github.ref }}\`"
@@ -66,6 +66,8 @@ jobs:
           cp -r src/server src/db src/core src/middleware src/lib web-stage/MAWASIL-Web-Production/src/
           tar -C web-stage -czf MAWASIL-Web-Production.tar.gz MAWASIL-Web-Production
           test -s MAWASIL-Web-Production.tar.gz
+          WEB_SIZE=$(wc -c < MAWASIL-Web-Production.tar.gz)
+          test "$WEB_SIZE" -lt 262144000
           ls -lh MAWASIL-Web-Production.tar.gz
 
       - name: Upload Web Production & Test Report artifacts
@@ -114,7 +116,9 @@ jobs:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
           EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio' }}
-        run: npx expo prebuild --platform android --clean --no-install
+        run: |
+          npx expo prebuild --platform android --clean --no-install
+          printf "\nandroid.enableProguardInReleaseBuilds=true\nandroid.enableShrinkResourcesInReleaseBuilds=true\n" >> android/gradle.properties
 
       - name: Assemble Customer Release APK
         working-directory: apps/mawasil-customer/android
@@ -183,6 +187,8 @@ jobs:
             rm -f ci-debug.keystore
           fi
           "$BUILD_TOOLS/apksigner" verify --verbose MAWASIL-Customer.apk
+          APK_SIZE=$(wc -c < MAWASIL-Customer.apk)
+          test "$APK_SIZE" -lt 262144000
           ls -lh MAWASIL-Customer.apk
 
       - name: Upload Customer Android APK artifact
@@ -319,7 +325,9 @@ jobs:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
           EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio' }}
-        run: npx expo prebuild --platform android --clean --no-install
+        run: |
+          npx expo prebuild --platform android --clean --no-install
+          printf "\nandroid.enableProguardInReleaseBuilds=true\nandroid.enableShrinkResourcesInReleaseBuilds=true\n" >> android/gradle.properties
 
       - name: Assemble Driver Release APK
         working-directory: apps/mawasil-driver/android
@@ -388,6 +396,8 @@ jobs:
             rm -f ci-debug.keystore
           fi
           "$BUILD_TOOLS/apksigner" verify --verbose MAWASIL-Driver.apk
+          APK_SIZE=$(wc -c < MAWASIL-Driver.apk)
+          test "$APK_SIZE" -lt 262144000
           ls -lh MAWASIL-Driver.apk
 
       - name: Upload Driver Android APK artifact
@@ -522,6 +532,7 @@ jobs:
           test -s "$EXE_PATH"
           SIZE=$(wc -c < "$EXE_PATH")
           test "$SIZE" -gt 10000000
+          test "$SIZE" -lt 262144000
           cp "$EXE_PATH" MAWASIL-Desktop-Setup.exe
           ls -lh MAWASIL-Desktop-Setup.exe
 
@@ -532,7 +543,7 @@ jobs:
           path: MAWASIL-Desktop-Setup.exe
 
   publish-release:
-    name: Publish MAWASIL GOLD — Stable Release
+    name: Publish وِصَال | WESAL — Stable Release
     if: ${{ !cancelled() && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && needs.verify-core-and-web.result == 'success' && needs.build-customer-android.result == 'success' && needs.build-driver-android.result == 'success' && needs.build-windows-desktop.result == 'success' }}
     needs: [verify-core-and-web, build-customer-android, build-customer-ios, build-driver-android, build-driver-ios, build-windows-desktop]
     runs-on: ubuntu-latest
@@ -563,13 +574,13 @@ jobs:
           (cd final-release && sha256sum * > SHA256SUMS.txt)
           ls -lh final-release/
 
-      - name: Create MAWASIL GOLD — Stable Release
+      - name: Create وِصَال | WESAL — Stable Release
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v2.2.0-{0}', github.run_number) }}
-          name: MAWASIL GOLD — Stable Release
+          name: وِصَال | WESAL — Stable Release
           draft: false
           prerelease: false
           body_path: CHANGELOG.md

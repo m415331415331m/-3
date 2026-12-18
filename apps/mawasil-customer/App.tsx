@@ -1,14 +1,25 @@
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, I18nManager, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { apiRequest, getCachedUser, getStoredToken, setCachedUser, setStoredToken } from './src/api/client';
+import {
+  apiRequest,
+  getCachedUser,
+  getStoredLang,
+  getStoredTheme,
+  getStoredToken,
+  setCachedUser,
+  setStoredLang,
+  setStoredTheme,
+  setStoredToken,
+} from './src/api/client';
 import { AuthGate } from './src/screens/AuthGate';
 import { CustomerWorkspace } from './src/screens/CustomerWorkspace';
-import { COLORS } from './src/theme';
+import { COLORS, type ThemeMode } from './src/theme';
 import type { AuthUser, DeliveryZone } from './src/types';
 
 export default function App() {
   const [lang, setLang] = useState<'ar' | 'en'>('ar');
+  const [themeMode, setThemeMode] = useState<ThemeMode>('light');
   const [booting, setBooting] = useState(true);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [guestMode, setGuestMode] = useState(false);
@@ -19,7 +30,16 @@ export default function App() {
     let mounted = true;
     (async () => {
       try {
-        const [token, cached] = await Promise.all([getStoredToken(), getCachedUser<AuthUser>()]);
+        const [savedLang, savedTheme, token, cached] = await Promise.all([
+          getStoredLang(),
+          getStoredTheme(),
+          getStoredToken(),
+          getCachedUser<AuthUser>(),
+        ]);
+        if (mounted) {
+          setLang(savedLang);
+          setThemeMode(savedTheme);
+        }
         if (cached && cached.roleCode === 'CUSTOMER' && token) {
           if (mounted) setUser(cached);
         }
@@ -49,6 +69,22 @@ export default function App() {
     };
   }, []);
 
+  const toggleLang = () => {
+    setLang((prev) => {
+      const next = prev === 'ar' ? 'en' : 'ar';
+      setStoredLang(next).catch(() => {});
+      return next;
+    });
+  };
+
+  const toggleTheme = () => {
+    setThemeMode((prev) => {
+      const next = prev === 'light' ? 'dark' : 'light';
+      setStoredTheme(next).catch(() => {});
+      return next;
+    });
+  };
+
   const handleLogout = async () => {
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
@@ -66,13 +102,15 @@ export default function App() {
       {booting ? (
         <View style={styles.bootWrap}>
           <ActivityIndicator size="large" color={COLORS.gold} />
-          <Text style={styles.bootText}>MAWASIL CUSTOMER · جاري التحميل...</Text>
+          <Text style={styles.bootText}>وِصَال للعملاء | WESAL · جاري التحميل...</Text>
         </View>
       ) : user || guestMode ? (
         <CustomerWorkspace
           user={user}
           lang={lang}
-          onToggleLang={() => setLang((l) => (l === 'ar' ? 'en' : 'ar'))}
+          themeMode={themeMode}
+          onToggleLang={toggleLang}
+          onToggleTheme={toggleTheme}
           onAuthenticated={(u) => {
             setUser(u);
             setGuestMode(false);
@@ -82,7 +120,9 @@ export default function App() {
       ) : (
         <AuthGate
           lang={lang}
-          onToggleLang={() => setLang((l) => (l === 'ar' ? 'en' : 'ar'))}
+          themeMode={themeMode}
+          onToggleLang={toggleLang}
+          onToggleTheme={toggleTheme}
           onAuthenticated={(u) => setUser(u)}
           zones={zones}
           onGuestBrowse={() => setGuestMode(true)}

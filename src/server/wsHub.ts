@@ -19,7 +19,9 @@ export interface WsBroadcastEvent {
     | 'courier:location_updated'
     | 'notification:created'
     | 'catalog:updated'
-    | 'maintenance:updated';
+    | 'maintenance:updated'
+    | 'discount:updated'
+    | 'kyc:updated';
   eventId: string;
   timestamp: string;
   payload: Record<string, unknown>;

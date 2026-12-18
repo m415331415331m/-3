@@ -1,11 +1,11 @@
 {
   "expo": {
-    "name": "MAWASIL Customer",
+    "name": "وِصَال للعملاء | WESAL",
     "slug": "mawasil-customer",
     "version": "2.2.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
     "scheme": "mawasilcustomer",
     "splash": {
       "image": "./assets/splash-icon.png",
@@ -17,8 +17,8 @@
       "bundleIdentifier": "com.mawasil.customer",
       "buildNumber": "4",
       "infoPlist": {
-        "NSLocationWhenInUseUsageDescription": "لتحديد عنوان التوصيل بدقة وعرض المتاجر القريبة منك في مواصل للعملاء.",
-        "NSFaceIDUsageDescription": "لتسجيل الدخول السريع واستعادة كلمة المرور باستخدام بصمة الوجه أو الإصبع.",
+        "NSLocationWhenInUseUsageDescription": "لتحديد عنوان التوصيل بدقة وعرض المتاجر القريبة منك في تطبيق وِصَال للعملاء.",
+        "NSFaceIDUsageDescription": "لتسجيل الدخول السريع وتأكيد الإجراءات الحساسة بالبصمة في وِصَال للعملاء.",
         "NSPhotoLibraryUsageDescription": "لإرفاق الصور عند فتح تذكرة دعم أو متابعة طلب.",
         "ITSAppUsesNonExemptEncryption": false
       }
@@ -48,13 +48,13 @@
       [
         "expo-local-authentication",
         {
-          "faceIDPermission": "اسمح لتطبيق مواصل للعملاء باستخدام بصمة الوجه والإصبع لتسجيل الدخول الآمن."
+          "faceIDPermission": "اسمح لتطبيق وِصَال للعملاء باستخدام بصمة الوجه والإصبع لتسجيل الدخول الآمن."
         }
       ],
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "اسمح لتطبيق مواصل للعملاء بالوصول إلى موقعك لتحديد عنوان التوصيل بدقة."
+          "locationWhenInUsePermission": "اسمح لتطبيق وِصَال للعملاء بالوصول إلى موقعك لتحديد عنوان التوصيل بدقة."
         }
       ]
     ],

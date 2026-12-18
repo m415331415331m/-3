@@ -48,6 +48,8 @@ export interface StoreItem {
   minOrderAmount: string;
   deliveryFee: string;
   prepTimeMins: number;
+  loadStatus?: 'NORMAL' | 'BUSY' | 'VERY_BUSY' | string;
+  extraPrepMins?: number;
   isOpen: boolean;
   ratingAvg: string;
 }
@@ -138,6 +140,7 @@ export interface OrderRecord {
   deliveryLat: number;
   deliveryLng: number;
   deliveryOtpCode?: string;
+  pickupProofUrl?: string;
   proofOfDeliveryUrl?: string;
   createdAt: string;
   updatedAt: string;
@@ -226,4 +229,27 @@ export interface PromoBanner {
   subtitleAr: string;
   subtitleEn: string;
   badgeText?: string;
+}
+
+export interface ReorderPriceChange {
+  productId: number;
+  nameAr: string;
+  nameEn: string;
+  oldUnitPrice: number;
+  newUnitPrice: number;
+}
+
+export interface ReorderUnavailableItem {
+  productId: number;
+  nameAr: string;
+  nameEn: string;
+  reason?: string;
+}
+
+export interface ReorderResponse {
+  store: StoreItem;
+  cartItems: Array<{ product: ProductItem; quantity: number; selectedOptionIds: string[] }>;
+  priceChanges?: ReorderPriceChange[];
+  unavailableItems?: ReorderUnavailableItem[];
+  hasChanges?: boolean;
 }

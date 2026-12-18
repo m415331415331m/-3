@@ -16,6 +16,9 @@ export interface AuthenticatedUser {
   roleCode: ActorRole;
   preferredLang: string;
   isActive: boolean;
+  payoutBankName?: string;
+  payoutAccountNumber?: string;
+  payoutHolderName?: string;
 }
 
 export interface AuthRequest extends Request {
@@ -41,6 +44,9 @@ async function findUserById(userId: number): Promise<AuthenticatedUser | null> {
       roleCode: roles.code,
       preferredLang: users.preferredLang,
       isActive: users.isActive,
+      payoutBankName: users.payoutBankName,
+      payoutAccountNumber: users.payoutAccountNumber,
+      payoutHolderName: users.payoutHolderName,
     })
     .from(users)
     .innerJoin(roles, eq(users.roleId, roles.id))
@@ -59,6 +65,9 @@ async function findUserById(userId: number): Promise<AuthenticatedUser | null> {
     roleCode: normalizeRoleCode(row.roleCode),
     preferredLang: row.preferredLang,
     isActive: row.isActive,
+    payoutBankName: row.payoutBankName ?? '',
+    payoutAccountNumber: row.payoutAccountNumber ?? '',
+    payoutHolderName: row.payoutHolderName ?? '',
   };
 }
 

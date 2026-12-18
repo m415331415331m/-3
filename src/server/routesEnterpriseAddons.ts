@@ -120,6 +120,11 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
         acceptedPaymentMethods: ['COD', 'WALLET'],
       },
       companyProfile: map['company_profile'] ?? {},
+      supportTeam: {
+        nameAr: 'أُنشئ بواسطة شركة معمري تيك البرمجيات للمهندس محمود المعمري',
+        nameEn: 'Engineered by Maamari Tech Software — Eng. Mahmoud Al-Maamari',
+        phone: '+967 771 540 727',
+      },
       maintenanceMode: map['maintenance_mode'] ?? { enabled: false },
       appVersions: mergeAppVersionsWithRelease(map['app_versions'] as Record<string, any> | undefined, liveRelease),
     });
@@ -709,13 +714,32 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
   router.post('/admin/documents/:id/review', ...adminGuard, async (req: AuthRequest, res) => {
     const docId = Number(req.params.id);
     if (!Number.isInteger(docId) || docId <= 0) {
-      res.status(400).json({ error: 'Invalid document ID' });
+      res.status(400).json({ error: 'Invalid document ID', errorAr: 'معرف المستند غير صالح' });
       return;
     }
-    const status = (req.body as { status?: string })?.status === 'REJECTED' ? 'REJECTED' : 'APPROVED';
+    const body = (req.body || {}) as { status?: string; reviewNote?: string; resignReason?: string };
+    const rawStatus = String(body.status || 'APPROVED').toUpperCase();
+    const status =
+      rawStatus === 'REJECTED'
+        ? 'REJECTED'
+        : rawStatus === 'NEEDS_RESIGN'
+          ? 'NEEDS_RESIGN'
+          : 'APPROVED';
+
+    const patch: Partial<typeof documents.$inferInsert> = {
+      status,
+      reviewedByUserId: req.authUser!.id,
+      reviewedAt: new Date(),
+      reviewNote: (body.reviewNote || '').trim(),
+    };
+    if (status === 'NEEDS_RESIGN') {
+      patch.resignReason = (body.resignReason || body.reviewNote || 'يرجى إعادة توقيع ورفع المستند بوضوح').trim();
+      patch.resignRequestedAt = new Date();
+    }
+
     const [updated] = await db
       .update(documents)
-      .set({ status, reviewedByUserId: req.authUser!.id })
+      .set(patch)
       .where(eq(documents.id, docId))
       .returning();
 
@@ -724,14 +748,65 @@ export function registerEnterpriseAddonRoutes(router: express.Router) {
       return;
     }
 
+    // Immediate activation sync for approved merchants & stores so they go live immediately
+    if (status === 'APPROVED' && updated.entityType === 'MERCHANT') {
+      await db
+        .update(merchants)
+        .set({ verificationStatus: 'APPROVED', isOpen: true })
+        .where(eq(merchants.id, updated.entityId));
+      await db
+        .update(stores)
+        .set({ isOpen: true })
+        .where(eq(stores.merchantId, updated.entityId));
+    }
+
+    if (updated.ownerUserId) {
+      const titleAr =
+        status === 'APPROVED'
+          ? `تم اعتماد المستند (${updated.docType})`
+          : status === 'NEEDS_RESIGN'
+            ? `مطلوب إعادة توقيع المستند (${updated.docType})`
+            : `تم رفض المستند (${updated.docType})`;
+      const titleEn =
+        status === 'APPROVED'
+          ? `Document Approved (${updated.docType})`
+          : status === 'NEEDS_RESIGN'
+            ? `Document Re-Signature Required (${updated.docType})`
+            : `Document Rejected (${updated.docType})`;
+      const bodyAr =
+        status === 'APPROVED'
+          ? 'تمت مراجعة واعتماد مستندك بنجاح.'
+          : status === 'NEEDS_RESIGN'
+            ? patch.resignReason || 'يرجى إعادة توقيع ورفع المستند.'
+            : patch.reviewNote || 'يرجى مراجعة البيانات وإعادة التقديم.';
+      await db.insert(notifications).values({
+        userId: updated.ownerUserId,
+        titleAr,
+        titleEn,
+        bodyAr,
+        bodyEn: patch.resignReason || patch.reviewNote || titleEn,
+        type: 'KYC',
+      });
+    }
+
     await db.insert(auditLogs).values({
       actorUserId: req.authUser!.id,
       action: `DOCUMENT_${status}`,
       entityType: 'DOCUMENT',
       entityId: String(docId),
-      metadataJson: { status },
+      metadataJson: { status, reviewNote: patch.reviewNote, resignReason: patch.resignReason },
       ipAddress: req.ip ?? '',
     });
+
+    wsHub.broadcast(
+      'kyc:updated',
+      { docId: updated.id, entityType: updated.entityType, entityId: updated.entityId, status },
+      updated.ownerUserId ? { userIds: [updated.ownerUserId] } : undefined,
+    );
+    if (status === 'APPROVED' && updated.entityType === 'MERCHANT') {
+      wsHub.broadcast('catalog:updated', { merchantId: updated.entityId }, { publicEvent: true });
+    }
+
     res.json({ document: updated });
   });
 

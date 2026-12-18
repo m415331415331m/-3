@@ -5,6 +5,10 @@ export interface AuthUserDto {
   phone: string;
   roleCode: 'CUSTOMER' | 'DRIVER' | 'MERCHANT' | 'MERCHANT_STAFF' | 'ADMIN' | 'SUPER_ADMIN';
   preferredLang: 'ar' | 'en';
+  payoutBankName?: string;
+  payoutAccountNumber?: string;
+  payoutHolderName?: string;
+  hasBiometric?: boolean;
 }
 
 export interface SiteConfigDto {
@@ -44,6 +48,11 @@ export interface SiteConfigDto {
     hqAddressEn?: string;
     crNumber?: string;
     taxNumber?: string;
+  };
+  supportTeam?: {
+    nameAr: string;
+    nameEn: string;
+    phone: string;
   };
   maintenanceMode: {
     enabled: boolean;
@@ -109,6 +118,8 @@ export interface StoreDto {
   minOrderAmount: string;
   deliveryFee: string;
   prepTimeMins: number;
+  loadStatus?: 'NORMAL' | 'BUSY' | 'VERY_BUSY';
+  extraPrepMins?: number;
   isOpen: boolean;
   ratingAvg: string;
 }
@@ -205,6 +216,7 @@ export interface OrderDto {
   deliveryLat: number;
   deliveryLng: number;
   deliveryOtpCode?: string;
+  pickupProofUrl?: string;
   proofOfDeliveryUrl?: string;
   proofNote?: string;
   createdAt: string;
@@ -306,3 +318,25 @@ export interface WalletTransactionDto {
   note: string;
   createdAt: string;
 }
+
+export interface OneTimeDiscountDto {
+  id: number;
+  code: string;
+  storeId: number | null;
+  targetOrderId: number | null;
+  customerId: number | null;
+  discountType: 'PERCENT' | 'FIXED';
+  discountValue: string;
+  maxDiscount: string;
+  reason: string;
+  issuedByUserId: number | null;
+  issuedByRole: string;
+  approvedByUserId: number | null;
+  approvedAt: string | null;
+  consumedOrderId: number | null;
+  consumedAt: string | null;
+  isLocked: boolean;
+  status: 'PENDING' | 'APPROVED' | 'CONSUMED' | 'REJECTED';
+  createdAt: string;
+}
+

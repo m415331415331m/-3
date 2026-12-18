@@ -107,7 +107,7 @@ export async function enrollDeviceBiometrics(userEmail: string): Promise<{ ok: b
   if (!avail.hardwareSupported || !avail.isEnrolled) {
     throw new Error('البصمة غير مفعّلة على هذا الجهاز. يرجى تسجيل بصمة الإصبع أو الوجه في إعدادات الهاتف أولاً.');
   }
-  const verified = await authenticateWithDeviceBiometrics('تأكيد بصمتك لتفعيل الدخول السريع في تطبيق العميل');
+  const verified = await authenticateWithDeviceBiometrics('تأكيد بصمتك لتفعيل الدخول السريع في تطبيق وِصَال للعملاء');
   if (!verified) {
     throw new Error('تم إلغاء التحقق بالبصمة.');
   }
@@ -143,7 +143,7 @@ export async function signInWithDeviceBiometrics(): Promise<AuthUser> {
   if (!cred) {
     throw new Error('لم يتم ربط البصمة بهذا الحساب بعد. سجّل دخولك ثم فعّل البصمة من تبويب حسابي.');
   }
-  const verified = await authenticateWithDeviceBiometrics('سجّل الدخول ببصمتك إلى تطبيق مواصل للعملاء');
+  const verified = await authenticateWithDeviceBiometrics('سجّل الدخول ببصمتك إلى تطبيق وِصَال للعملاء');
   if (!verified) {
     throw new Error('لم يتم التحقق من البصمة.');
   }

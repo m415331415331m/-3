@@ -14,28 +14,27 @@ import {
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { apiRequest, setCachedUser, setStoredToken } from '../api/client';
-import {
-  checkBiometricAvailability,
-  resetPasswordWithDeviceBiometrics,
-  signInWithDeviceBiometrics,
-  type BiometricAvailability,
-} from '../services/biometrics';
-import { COLORS, UI_IMAGES } from '../theme';
+import { checkBiometricAvailability, resetPasswordWithDeviceBiometrics, signInWithDeviceBiometrics, type BiometricAvailability } from '../services/biometrics';
+import { DriverSupportCard } from '../components/DriverSupportCard';
+import { COLORS, UI_IMAGES, getDriverTheme, type ThemeMode } from '../theme';
 import type { AuthUser, DeliveryZone, DriverProfile } from '../types';
 
 type AuthMode = 'login' | 'register' | 'forgot';
 
 interface AuthGateProps {
   lang: 'ar' | 'en';
+  themeMode: ThemeMode;
   onToggleLang: () => void;
+  onToggleTheme: () => void;
   onAuthenticated: (user: AuthUser, initialDriver?: DriverProfile | null) => void;
   zones?: DeliveryZone[];
 }
 
-export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: AuthGateProps) {
+export function AuthGate({ lang, themeMode, onToggleLang, onToggleTheme, onAuthenticated, zones = [] }: AuthGateProps) {
   const isAr = lang === 'ar';
   const t = (ar: string, en: string) => (isAr ? ar : en);
   const insets = useSafeAreaInsets();
+  const theme = getDriverTheme(themeMode);
 
   const [mode, setMode] = useState<AuthMode>('login');
   const [submitting, setSubmitting] = useState(false);
@@ -213,14 +212,19 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: Au
   };
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['top', 'bottom', 'left', 'right']}>
-      <StatusBar barStyle="light-content" backgroundColor={COLORS.obsidian} />
-      <View style={styles.topHeader}>
-        <Pressable onPress={onToggleLang} style={styles.langBtn}>
-          <Text style={styles.langBtnText}>{isAr ? 'EN' : 'عربي'}</Text>
-        </Pressable>
+    <SafeAreaView style={[styles.safeArea, { backgroundColor: theme.headerBg }]} edges={['top', 'bottom', 'left', 'right']}>
+      <StatusBar barStyle="light-content" backgroundColor={theme.headerBg} />
+      <View style={[styles.topHeader, { backgroundColor: theme.headerBg, borderBottomColor: theme.headerBorder }]}>
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <Pressable onPress={onToggleTheme} style={styles.langBtn}>
+            <Text style={styles.langBtnText}>{themeMode === 'dark' ? '☀️' : '🌙'}</Text>
+          </Pressable>
+          <Pressable onPress={onToggleLang} style={styles.langBtn}>
+            <Text style={styles.langBtnText}>{isAr ? 'EN' : 'عربي'}</Text>
+          </Pressable>
+        </View>
         <View style={{ alignItems: isAr ? 'flex-end' : 'flex-start' }}>
-          <Text style={styles.brandTitle}>MAWASIL DRIVER</Text>
+          <Text style={styles.brandTitle}>{t('وِصَال للمندوب | WESAL', 'WESAL Driver')}</Text>
           <Text style={styles.brandSubtitle}>{t('تطبيق المندوب والكابتن الميداني', 'Courier App · Live Dispatch & GPS')}</Text>
         </View>
       </View>
@@ -231,24 +235,24 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: Au
         keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
       >
         <ScrollView
-          style={styles.scroll}
-          contentContainerStyle={[styles.scrollContent, { paddingBottom: Math.max(insets.bottom, 24) + 64 }]}
+          style={[styles.scroll, { backgroundColor: theme.bg }]}
+          contentContainerStyle={[styles.scrollContent, { paddingBottom: Math.max(insets.bottom, 24) + 72 }]}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          <View style={styles.heroCard}>
+          <View style={[styles.heroCard, { borderColor: theme.border }]}>
             <Image source={UI_IMAGES.cockpit} style={styles.heroImg} />
             <View style={styles.heroOverlay}>
-              <Text style={styles.heroTag}>{t('بوابة الكابتن المعتمدة', 'Verified Courier Fleet')}</Text>
-              <Text style={styles.heroHeading}>{t('انضم إلى أسطول توصيل مواصل', 'MAWASIL Courier Cockpit')}</Text>
+              <Text style={styles.heroTag}>{t('بوابة وِصَال المعتمدة للكباتن', 'WESAL Verified Courier Fleet')}</Text>
+              <Text style={styles.heroHeading}>{t('انضم إلى أسطول توصيل وِصَال', 'WESAL Courier Cockpit')}</Text>
               <Text style={styles.heroSub}>
-                {t('رادار طلبات فوري، تتبع GPS بالخلفية، وأرباح محفظة شفافة بالريال اليمني.', 'Instant dispatch radar, background GPS telemetry & transparent earnings wallet.')}
+                {t('رادار طلبات فوري، تتبع GPS بالخلفية، وأرباح محفظة شفافة.', 'Instant dispatch radar, background GPS telemetry & transparent earnings wallet.')}
               </Text>
             </View>
           </View>
 
-          <View style={styles.card}>
-            <View style={styles.modeSwitch}>
+          <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+            <View style={[styles.modeSwitch, { backgroundColor: theme.cardAlt }]}>
               <Pressable
                 onPress={() => {
                   setMode('login');
@@ -285,7 +289,7 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: Au
 
             {mode === 'login' && (
               <View style={styles.formStack}>
-                <Text style={styles.label}>{t('البريد الإلكتروني أو رقم الجوال', 'Email or Mobile Number')}</Text>
+                <Text style={[styles.label, { color: theme.text }]}>{t('البريد الإلكتروني أو رقم الجوال', 'Email or Mobile Number')}</Text>
                 <TextInput
                   value={identifier}
                   onChangeText={setIdentifier}
@@ -293,18 +297,18 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: Au
                   keyboardType="email-address"
                   placeholder="driver@email.com / 77xxxxxxx"
                   placeholderTextColor="#78716C"
-                  style={styles.input}
+                  style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
                 />
 
-                <Text style={styles.label}>{t('كلمة المرور', 'Password')}</Text>
-                <View style={styles.passwordWrap}>
+                <Text style={[styles.label, { color: theme.text }]}>{t('كلمة المرور', 'Password')}</Text>
+                <View style={[styles.passwordWrap, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder }]}>
                   <TextInput
                     value={password}
                     onChangeText={setPassword}
                     secureTextEntry={!showPass}
                     placeholder="••••••••"
                     placeholderTextColor="#78716C"
-                    style={styles.passwordInput}
+                    style={[styles.passwordInput, { color: theme.text }]}
                   />
                   <Pressable onPress={() => setShowPass((v) => !v)} style={styles.eyeBtn}>
                     <Text style={styles.eyeText}>{showPass ? t('إخفاء', 'Hide') : t('إظهار', 'Show')}</Text>
@@ -335,7 +339,7 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: Au
                     <Text style={styles.linkGold}>{t('نسيت كلمة المرور؟', 'Forgot password?')}</Text>
                   </Pressable>
                   <Pressable onPress={() => { setMode('register'); setErrorMsg(''); }}>
-                    <Text style={styles.linkLight}>{t('التقديم كمندوب جديد', 'Register Driver')}</Text>
+                    <Text style={[styles.linkLight, { color: theme.text }]}>{t('التقديم كمندوب جديد', 'Register Driver')}</Text>
                   </Pressable>
                 </View>
               </View>
@@ -343,26 +347,26 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: Au
 
             {mode === 'register' && (
               <View style={styles.formStack}>
-                <Text style={styles.label}>{t('الاسم الكامل للمندوب', 'Driver Full Name')}</Text>
+                <Text style={[styles.label, { color: theme.text }]}>{t('الاسم الكامل للمندوب', 'Driver Full Name')}</Text>
                 <TextInput
                   value={fullName}
                   onChangeText={setFullName}
                   placeholder={t('الاسم الثلاثي', 'Full Name')}
                   placeholderTextColor="#78716C"
-                  style={styles.input}
+                  style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
                 />
 
-                <Text style={styles.label}>{t('رقم الجوال', 'Mobile Number')}</Text>
+                <Text style={[styles.label, { color: theme.text }]}>{t('رقم الجوال', 'Mobile Number')}</Text>
                 <TextInput
                   value={phone}
                   onChangeText={setPhone}
                   keyboardType="phone-pad"
                   placeholder="+967 770 000 000"
                   placeholderTextColor="#78716C"
-                  style={styles.input}
+                  style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
                 />
 
-                <Text style={styles.label}>{t('البريد الإلكتروني', 'Email Address')}</Text>
+                <Text style={[styles.label, { color: theme.text }]}>{t('البريد الإلكتروني', 'Email Address')}</Text>
                 <TextInput
                   value={regEmail}
                   onChangeText={setRegEmail}
@@ -370,10 +374,10 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: Au
                   keyboardType="email-address"
                   placeholder="driver@example.com"
                   placeholderTextColor="#78716C"
-                  style={styles.input}
+                  style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
                 />
 
-                <Text style={styles.label}>{t('نوع المركبة', 'Vehicle Type')}</Text>
+                <Text style={[styles.label, { color: theme.text }]}>{t('نوع المركبة', 'Vehicle Type')}</Text>
                 <View style={styles.chipRow}>
                   {(
                     [
@@ -395,27 +399,27 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: Au
                   ))}
                 </View>
 
-                <Text style={styles.label}>{t('رقم اللوحة', 'License Plate Number')}</Text>
+                <Text style={[styles.label, { color: theme.text }]}>{t('رقم اللوحة', 'License Plate Number')}</Text>
                 <TextInput
                   value={plateNumber}
                   onChangeText={setPlateNumber}
                   placeholder={t('مثال: أ ب ج 1234', 'e.g. YE-4821')}
                   placeholderTextColor="#78716C"
-                  style={styles.input}
+                  style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
                 />
 
-                <Text style={styles.label}>{t('رقم الهوية الوطنية', 'National ID')}</Text>
+                <Text style={[styles.label, { color: theme.text }]}>{t('رقم الهوية الوطنية', 'National ID')}</Text>
                 <TextInput
                   value={nationalId}
                   onChangeText={setNationalId}
                   placeholder={t('رقم البطاقة الشخصية', 'National ID number')}
                   placeholderTextColor="#78716C"
-                  style={styles.input}
+                  style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
                 />
 
                 {zones.length > 0 ? (
                   <>
-                    <Text style={styles.label}>{t('نطاق العمل المفضل', 'Preferred Delivery Zone')}</Text>
+                    <Text style={[styles.label, { color: theme.text }]}>{t('نطاق العمل المفضل', 'Preferred Delivery Zone')}</Text>
                     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
                       {zones.map((z) => (
                         <Pressable
@@ -430,14 +434,14 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: Au
                   </>
                 ) : null}
 
-                <Text style={styles.label}>{t('كلمة المرور (6 أحرف فأكثر)', 'Password (min 6 chars)')}</Text>
+                <Text style={[styles.label, { color: theme.text }]}>{t('كلمة المرور (6 أحرف فأكثر)', 'Password (min 6 chars)')}</Text>
                 <TextInput
                   value={regPassword}
                   onChangeText={setRegPassword}
                   secureTextEntry
                   placeholder="••••••••"
                   placeholderTextColor="#78716C"
-                  style={styles.input}
+                  style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
                 />
 
                 <Pressable onPress={handleRegister} disabled={submitting} style={[styles.primaryBtn, submitting && styles.disabledBtn]}>
@@ -448,14 +452,14 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: Au
 
             {mode === 'forgot' && (
               <View style={styles.formStack}>
-                <Text style={styles.label}>{t('البريد الإلكتروني أو رقم الجوال', 'Registered Email or Phone')}</Text>
+                <Text style={[styles.label, { color: theme.text }]}>{t('البريد الإلكتروني أو رقم الجوال', 'Registered Email or Phone')}</Text>
                 <TextInput
                   value={recoveryInput}
                   onChangeText={setRecoveryInput}
                   autoCapitalize="none"
                   placeholder="driver@example.com / 77xxxxxxx"
                   placeholderTextColor="#78716C"
-                  style={styles.input}
+                  style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
                 />
 
                 <Pressable onPress={handleForgot} disabled={submitting} style={styles.primaryBtn}>
@@ -471,7 +475,7 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: Au
                       secureTextEntry
                       placeholder={t('كلمة المرور الجديدة (6+ أحرف)', 'New password (6+ chars)')}
                       placeholderTextColor="#78716C"
-                      style={styles.input}
+                      style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
                     />
                     <Pressable onPress={handleBiometricReset} style={styles.bioBtn}>
                       <Text style={styles.bioBtnText}>{t('تأكيد بالبصمة وحفظ كلمة المرور الجديدة', 'Reset via Fingerprint / Face ID')}</Text>
@@ -485,6 +489,8 @@ export function AuthGate({ lang, onToggleLang, onAuthenticated, zones = [] }: Au
               </View>
             )}
           </View>
+
+          <DriverSupportCard lang={lang} theme={theme} />
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>

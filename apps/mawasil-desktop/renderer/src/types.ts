@@ -1,4 +1,71 @@
 export type Lang = 'ar' | 'en';
+export type ThemeMode = 'light' | 'dark';
+
+export interface DesktopTheme {
+  mode: ThemeMode;
+  bg: string;
+  surface: string;
+  surfaceAlt: string;
+  border: string;
+  text: string;
+  textMuted: string;
+  accent: string;
+  accentText: string;
+  gold: string;
+  inputBg: string;
+  inputBorder: string;
+  dangerBg: string;
+  dangerText: string;
+  successBg: string;
+  successText: string;
+  warnBg: string;
+  warnText: string;
+}
+
+export function getDesktopTheme(mode: ThemeMode): DesktopTheme {
+  if (mode === 'light') {
+    return {
+      mode: 'light',
+      bg: '#F8FAFC',
+      surface: '#FFFFFF',
+      surfaceAlt: '#F1F5F9',
+      border: '#E2E8F0',
+      text: '#0F172A',
+      textMuted: '#64748B',
+      accent: '#C59B27',
+      accentText: '#FFFFFF',
+      gold: '#926F0F',
+      inputBg: '#FFFFFF',
+      inputBorder: '#CBD5E1',
+      dangerBg: '#FEE2E2',
+      dangerText: '#991B1B',
+      successBg: '#DCFCE7',
+      successText: '#166534',
+      warnBg: '#FEF3C7',
+      warnText: '#92400E',
+    };
+  }
+  return {
+    mode: 'dark',
+    bg: '#0D0E11',
+    surface: '#16181D',
+    surfaceAlt: '#1F232B',
+    border: '#262932',
+    text: '#FAF9F7',
+    textMuted: '#9CA3AF',
+    accent: '#C59B27',
+    accentText: '#0D0E11',
+    gold: '#D4AF37',
+    inputBg: '#0D0E11',
+    inputBorder: '#374151',
+    dangerBg: '#7F1D1D',
+    dangerText: '#FEF2F2',
+    successBg: '#064E3B',
+    successText: '#ECFDF5',
+    warnBg: '#1B1A14',
+    warnText: '#D4AF37',
+  };
+}
 
 export interface DesktopAuthUser {
   id: number;
@@ -7,6 +74,25 @@ export interface DesktopAuthUser {
   phone: string;
   roleCode: 'MERCHANT' | 'MERCHANT_STAFF' | 'ADMIN' | 'SUPER_ADMIN' | string;
   preferredLang?: Lang;
+  payoutBankName?: string;
+  payoutAccountNumber?: string;
+  payoutHolderName?: string;
+}
+
+export interface OneTimeDiscountDto {
+  id: number;
+  code: string;
+  storeId: number | null;
+  discountType: 'PERCENT' | 'FIXED' | string;
+  discountValue: string;
+  maxDiscount: string;
+  reason: string;
+  issuedByRole: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'CONSUMED' | string;
+  isLocked: boolean;
+  approvedAt?: string | null;
+  consumedAt?: string | null;
+  createdAt: string;
 }
 
 export interface SiteConfigDto {
@@ -30,6 +116,11 @@ export interface SiteConfigDto {
     deliveryOtpRequired?: boolean;
   };
   companyProfile?: Record<string, string>;
+  supportTeam?: {
+    nameAr: string;
+    nameEn: string;
+    phone: string;
+  };
   maintenanceMode?: { enabled?: boolean; messageAr?: string; messageEn?: string };
 }
 

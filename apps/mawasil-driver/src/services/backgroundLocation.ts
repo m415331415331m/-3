@@ -52,7 +52,7 @@ export async function startDriverBackgroundLocation(): Promise<boolean> {
       timeInterval: 15000,
       distanceInterval: 30,
       foregroundService: {
-        notificationTitle: 'مواصل للمندوبين — التتبع الميداني نشط',
+        notificationTitle: 'وِصَال للمندوب | WESAL — التتبع الميداني نشط',
         notificationBody: 'يتم مشاركة موقعك المباشر لاستلام الطلبات وتحديث حالة التوصيل.',
         notificationColor: '#C59B27',
       },

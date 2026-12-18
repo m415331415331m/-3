@@ -16,18 +16,29 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
-import { apiRequest, flushGpsQueue, queueGpsPoint } from '../api/client';
+import {
+  apiRequest,
+  flushDriverQueue,
+  flushGpsQueue,
+  patchSensitiveProfile,
+  queueDriverMutation,
+  queueGpsPoint,
+  setCachedUser,
+  verifySensitiveAction,
+} from '../api/client';
 import {
   startDriverBackgroundLocation,
   stopDriverBackgroundLocation,
 } from '../services/backgroundLocation';
 import {
+  authenticateWithDeviceBiometrics,
   checkBiometricAvailability,
   disableDeviceBiometrics,
   enrollDeviceBiometrics,
   type BiometricAvailability,
 } from '../services/biometrics';
-import { COLORS, formatYER } from '../theme';
+import { DriverSupportCard } from '../components/DriverSupportCard';
+import { COLORS, formatYER, getDriverTheme, type ThemeMode } from '../theme';
 import type {
   AuthUser,
   DriverDispatchOffer,
@@ -46,8 +57,11 @@ interface DriverWorkspaceProps {
   user: AuthUser;
   driver: DriverProfile;
   lang: 'ar' | 'en';
+  themeMode: ThemeMode;
   onToggleLang: () => void;
+  onToggleTheme: () => void;
   onDriverUpdated: (driver: DriverProfile) => void;
+  onUserUpdated: (user: AuthUser) => void;
   onLogout: () => Promise<void>;
 }
 
@@ -55,13 +69,17 @@ export function DriverWorkspace({
   user,
   driver,
   lang,
+  themeMode,
   onToggleLang,
+  onToggleTheme,
   onDriverUpdated,
+  onUserUpdated,
   onLogout,
 }: DriverWorkspaceProps) {
   const isAr = lang === 'ar';
   const t = useCallback((ar: string, en: string) => (isAr ? ar : en), [isAr]);
   const insets = useSafeAreaInsets();
+  const theme = getDriverTheme(themeMode);
   const scrollBottomPad = { paddingBottom: Math.max(insets.bottom, 16) + 28 };
 
   const [tab, setTab] = useState<DriverTab>('radar');
@@ -87,12 +105,25 @@ export function DriverWorkspace({
   const [otpInput, setOtpInput] = useState('');
   const [proofUrl, setProofUrl] = useState('');
   const [uploadingProof, setUploadingProof] = useState(false);
+  const [pickupProofByOrder, setPickupProofByOrder] = useState<Record<number, string>>({});
+  const [uploadingPickupOrderId, setUploadingPickupOrderId] = useState<number | null>(null);
 
   const [chatOrder, setChatOrder] = useState<DriverOrderRecord | null>(null);
   const [chatMessages, setChatMessages] = useState<OrderMessage[]>([]);
   const [chatDraft, setChatDraft] = useState('');
 
   const [ticketForm, setTicketForm] = useState({ subject: '', message: '' });
+  const [sensitiveModal, setSensitiveModal] = useState(false);
+  const [sensitiveForm, setSensitiveForm] = useState({
+    email: user.email || '',
+    phone: user.phone || '',
+    newPassword: '',
+    currentPassword: '',
+    payoutBankName: user.payoutBankName || '',
+    payoutAccountNumber: user.payoutAccountNumber || '',
+    payoutHolderName: user.payoutHolderName || '',
+  });
+  const [savingSensitive, setSavingSensitive] = useState(false);
 
   const loadAll = useCallback(async () => {
     try {
@@ -114,6 +145,7 @@ export function DriverWorkspace({
       setTickets(tktRes.tickets ?? []);
       setBioAvail(bio);
       await flushGpsQueue();
+      await flushDriverQueue();
     } catch (e) {
       setErrBanner((e as Error).message);
     } finally {
@@ -168,6 +200,10 @@ export function DriverWorkspace({
   const toggleOnline = async () => {
     setErrBanner('');
     setOkBanner('');
+    if (driver.verificationStatus !== 'APPROVED') {
+      setErrBanner(t('لا يمكنك تفعيل التوصيل قبل اعتماد وثائقك من الإدارة.', 'Account verification approval required before going online.'));
+      return;
+    }
     const nextOnline = !driver.isOnline;
     try {
       const res = await apiRequest<{ driver: DriverProfile }>('/api/driver/availability', {
@@ -212,6 +248,10 @@ export function DriverWorkspace({
 
   const acceptOffer = async (offerId: number) => {
     setErrBanner('');
+    if (driver.verificationStatus !== 'APPROVED') {
+      setErrBanner(t('حسابك غير معتمد بعد لقبول العروض.', 'Driver account not approved yet.'));
+      return;
+    }
     try {
       await apiRequest(`/api/driver/offers/${offerId}/accept`, { method: 'POST' });
       setOkBanner(t('تم قبول العرض وإسناد الطلب إليك!', 'Offer accepted! Delivery assigned.'));
@@ -250,20 +290,59 @@ export function DriverWorkspace({
       );
       await loadAll();
     } catch (e) {
+      const msg = (e as Error).message || '';
+      if (msg.includes('مهلة') || msg.toLowerCase().includes('network') || msg.toLowerCase().includes('fetch')) {
+        await queueDriverMutation({ path: `/api/driver/orders/${orderId}/milestone`, method: 'POST', body: { milestone } });
+        setOkBanner(t('تم حفظ الحالة محلياً وستُزامن عند عودة الإنترنت.', 'Milestone queued offline for auto-sync.'));
+      } else {
+        setErrBanner(msg);
+      }
+    }
+  };
+
+  const uploadPickupProof = async (orderId: number) => {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      setErrBanner(t('يرجى السماح بصلاحية الصور لإرفاق إثبات الاستلام.', 'Enable photo permission to capture pickup proof.'));
+      return;
+    }
+    const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], base64: true, quality: 0.7 });
+    if (picked.canceled || !picked.assets?.[0]?.base64) return;
+    setUploadingPickupOrderId(orderId);
+    try {
+      const up = await apiRequest<{ fileUrl: string }>('/api/uploads', {
+        method: 'POST',
+        body: { filename: `pickup-${orderId}-${Date.now()}.jpg`, dataBase64: picked.assets[0].base64, entityType: 'DELIVERY' },
+      });
+      setPickupProofByOrder((prev) => ({ ...prev, [orderId]: up.fileUrl }));
+      setOkBanner(t('تم إرفاق صورة إثبات الاستلام من المتجر.', 'Pickup proof photo attached cleanly.'));
+    } catch (e) {
       setErrBanner((e as Error).message);
+    } finally {
+      setUploadingPickupOrderId(null);
     }
   };
 
   const advanceOrderStatus = async (orderId: number, status: 'PICKED_UP' | 'ON_THE_WAY') => {
+    const payload: Record<string, unknown> = { status };
+    if (status === 'PICKED_UP' && pickupProofByOrder[orderId]) {
+      payload.pickupProofUrl = pickupProofByOrder[orderId];
+    }
     try {
       await apiRequest(`/api/driver/orders/${orderId}/status`, {
         method: 'POST',
-        body: { status },
+        body: payload,
       });
       setOkBanner(t('تم تحديث حالة التوصيل بنجاح.', 'Order status updated cleanly.'));
       await loadAll();
     } catch (e) {
-      setErrBanner((e as Error).message);
+      const msg = (e as Error).message || '';
+      if (msg.includes('مهلة') || msg.toLowerCase().includes('network') || msg.toLowerCase().includes('fetch')) {
+        await queueDriverMutation({ path: `/api/driver/orders/${orderId}/status`, method: 'POST', body: payload });
+        setOkBanner(t('تم حفظ تحديث الحالة محلياً وسيرسل فور عودة الشبكة.', 'Status queued offline cleanly.'));
+      } else {
+        setErrBanner(msg);
+      }
     }
   };
 
@@ -367,12 +446,56 @@ export function DriverWorkspace({
     }
   };
 
-  return (
-    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right', 'bottom']}>
-      <StatusBar barStyle="light-content" backgroundColor={COLORS.obsidian} />
+  const handleSaveSensitiveProfile = async (viaBiometric: boolean) => {
+    setErrBanner('');
+    setSavingSensitive(true);
+    try {
+      let proofRes: { actionProof: string };
+      if (viaBiometric && bioAvail?.enrolledCred) {
+        const ok = await authenticateWithDeviceBiometrics(t('تحقق بالبصمة لتعديل بيانات الحساب والحساب البنكي', 'Verify biometrics to update credentials & bank payout settings'));
+        if (!ok) throw new Error(t('تم إلغاء التحقق بالبصمة.', 'Biometric check cancelled.'));
+        proofRes = await verifySensitiveAction({
+          deviceId: bioAvail.enrolledCred.deviceId,
+          deviceSecret: bioAvail.enrolledCred.deviceSecret,
+        });
+      } else {
+        if (!sensitiveForm.currentPassword) {
+          throw new Error(t('أدخل كلمة المرور الحالية للتأكيد.', 'Enter current password to confirm.'));
+        }
+        proofRes = await verifySensitiveAction({ currentPassword: sensitiveForm.currentPassword });
+      }
+      const res = await patchSensitiveProfile<AuthUser>({
+        actionProof: proofRes.actionProof,
+        email: sensitiveForm.email.trim() || undefined,
+        phone: sensitiveForm.phone.trim() || undefined,
+        newPassword: sensitiveForm.newPassword.trim() || undefined,
+        payoutBankName: sensitiveForm.payoutBankName.trim() || undefined,
+        payoutAccountNumber: sensitiveForm.payoutAccountNumber.trim() || undefined,
+        payoutHolderName: sensitiveForm.payoutHolderName.trim() || undefined,
+      });
+      if (res.user) {
+        await setCachedUser(JSON.stringify(res.user));
+        onUserUpdated(res.user);
+      }
+      setSensitiveModal(false);
+      setSensitiveForm((s) => ({ ...s, currentPassword: '', newPassword: '' }));
+      setOkBanner(t('تم تحديث البيانات الحساسة وحساب التحويل البنكي بنجاح.', 'Sensitive credentials and payout settings updated.'));
+    } catch (err) {
+      setErrBanner((err as Error).message);
+    } finally {
+      setSavingSensitive(false);
+    }
+  };
 
-      <View style={styles.header}>
+  return (
+    <SafeAreaView style={[styles.safeArea, { backgroundColor: theme.headerBg }]} edges={['top', 'left', 'right', 'bottom']}>
+      <StatusBar barStyle="light-content" backgroundColor={theme.headerBg} />
+
+      <View style={[styles.header, { backgroundColor: theme.headerBg, borderBottomColor: theme.headerBorder }]}>
         <View style={styles.headerActions}>
+          <Pressable onPress={onToggleTheme} style={styles.pillBtn}>
+            <Text style={styles.pillBtnText}>{themeMode === 'dark' ? '☀️' : '🌙'}</Text>
+          </Pressable>
           <Pressable onPress={onToggleLang} style={styles.pillBtn}>
             <Text style={styles.pillBtnText}>{isAr ? 'EN' : 'عربي'}</Text>
           </Pressable>
@@ -386,7 +509,7 @@ export function DriverWorkspace({
           </Pressable>
         </View>
         <View style={{ alignItems: isAr ? 'flex-end' : 'flex-start' }}>
-          <Text style={styles.brand}>MAWASIL DRIVER</Text>
+          <Text style={styles.brand}>{t('وِصَال للمندوب | WESAL', 'WESAL DRIVER')}</Text>
           <Text style={styles.sub}>
             {user.fullName} · ★ {driver.ratingAvg}
           </Text>
@@ -394,17 +517,17 @@ export function DriverWorkspace({
       </View>
 
       {errBanner ? (
-        <Pressable onPress={() => setErrBanner('')} style={styles.errBox}>
-          <Text style={styles.errText}>{errBanner}</Text>
+        <Pressable onPress={() => setErrBanner('')} style={[styles.errBox, { backgroundColor: theme.dangerBg }]}>
+          <Text style={[styles.errText, { color: theme.danger }]}>{errBanner}</Text>
         </Pressable>
       ) : null}
       {okBanner ? (
-        <Pressable onPress={() => setOkBanner('')} style={styles.okBox}>
-          <Text style={styles.okText}>{okBanner}</Text>
+        <Pressable onPress={() => setOkBanner('')} style={[styles.okBox, { backgroundColor: theme.successBg }]}>
+          <Text style={[styles.okText, { color: theme.success }]}>{okBanner}</Text>
         </Pressable>
       ) : null}
 
-      <View style={styles.body}>
+      <View style={[styles.body, { backgroundColor: theme.bg }]}>
         {loading ? (
           <View style={styles.center}>
             <ActivityIndicator size="large" color={COLORS.gold} />
@@ -507,13 +630,28 @@ export function DriverWorkspace({
                   </Text>
 
                   <View style={styles.actionsGrid}>
-                    <Pressable onPress={() => sendMilestone(ord.id, 'ARRIVED_AT_STORE')} style={styles.secondaryBtn}>
-                      <Text style={styles.secondaryBtnText}>{t('وصلت للمتجر', 'At Store')}</Text>
+                    <Pressable onPress={() => sendMilestone(ord.id, 'ARRIVED_AT_STORE')} style={[styles.secondaryBtn, { backgroundColor: theme.cardAlt, borderColor: theme.border }]}>
+                      <Text style={[styles.secondaryBtnText, { color: theme.text }]}>{t('وصلت للمتجر', 'At Store')}</Text>
                     </Pressable>
                     {ord.status === 'COURIER_ASSIGNED' ? (
-                      <Pressable onPress={() => advanceOrderStatus(ord.id, 'PICKED_UP')} style={styles.goldBtn}>
-                        <Text style={styles.goldBtnText}>{t('تم استلام الطلب', 'Picked Up')}</Text>
-                      </Pressable>
+                      <>
+                        <Pressable
+                          onPress={() => uploadPickupProof(ord.id)}
+                          disabled={uploadingPickupOrderId === ord.id}
+                          style={[styles.secondaryBtn, { backgroundColor: theme.cardAlt, borderColor: pickupProofByOrder[ord.id] ? theme.success : theme.border }]}
+                        >
+                          <Text style={[styles.secondaryBtnText, { color: pickupProofByOrder[ord.id] ? theme.success : theme.text }]}>
+                            {uploadingPickupOrderId === ord.id
+                              ? '...'
+                              : pickupProofByOrder[ord.id]
+                                ? t('إثبات الاستلام ✓', 'Pickup Proof ✓')
+                                : t('صورة استلام الطلب', 'Pickup Photo')}
+                          </Text>
+                        </Pressable>
+                        <Pressable onPress={() => advanceOrderStatus(ord.id, 'PICKED_UP')} style={styles.goldBtn}>
+                          <Text style={styles.goldBtnText}>{t('تم استلام الطلب', 'Picked Up')}</Text>
+                        </Pressable>
+                      </>
                     ) : null}
                     {ord.status === 'PICKED_UP' ? (
                       <Pressable onPress={() => advanceOrderStatus(ord.id, 'ON_THE_WAY')} style={styles.goldBtn}>
@@ -607,17 +745,41 @@ export function DriverWorkspace({
           <ScrollView style={styles.scroll} contentContainerStyle={[styles.scrollPad, scrollBottomPad]}>
             <Text style={styles.sectionTitle}>{t('ملف المندوب والأمان والدعم', 'Driver Profile, Biometrics & Support')}</Text>
 
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>{user.fullName}</Text>
-              <Text style={styles.sub}>{user.email} · {user.phone}</Text>
+            <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+              <Text style={[styles.cardTitle, { color: theme.text }]}>{user.fullName}</Text>
+              <Text style={[styles.sub, { color: theme.muted }]}>{user.email} · {user.phone}</Text>
               <Text style={styles.earnBadge}>
                 {driver.vehicleType} · {driver.plateNumber} · {driver.verificationStatus}
               </Text>
+              {user.payoutBankName || user.payoutAccountNumber ? (
+                <Text style={[styles.sub, { color: theme.gold }]}>
+                  🏦 {user.payoutBankName || '—'} · {user.payoutAccountNumber || '—'}
+                </Text>
+              ) : null}
+              <Pressable
+                onPress={() => {
+                  setSensitiveForm({
+                    email: user.email || '',
+                    phone: user.phone || '',
+                    newPassword: '',
+                    currentPassword: '',
+                    payoutBankName: user.payoutBankName || '',
+                    payoutAccountNumber: user.payoutAccountNumber || '',
+                    payoutHolderName: user.payoutHolderName || '',
+                  });
+                  setSensitiveModal(true);
+                }}
+                style={[styles.secondaryBtn, { backgroundColor: theme.cardAlt, borderColor: theme.border }]}
+              >
+                <Text style={[styles.secondaryBtnText, { color: theme.text }]}>
+                  🔒 {t('تعديل الحساب البنكي والبريد وكلمة المرور (محمي)', 'Protected Bank Payout & Credentials Settings')}
+                </Text>
+              </Pressable>
             </View>
 
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>{t('البصمة وحفظ تسجيل الدخول', 'Biometric Lock & Session Security')}</Text>
-              <Text style={styles.sub}>
+            <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+              <Text style={[styles.cardTitle, { color: theme.text }]}>{t('البصمة وحفظ تسجيل الدخول', 'Biometric Lock & Session Security')}</Text>
+              <Text style={[styles.sub, { color: theme.muted }]}>
                 {bioAvail?.enrolledCred
                   ? t('البصمة مفعّلة للدخول السريع واستعادة كلمة المرور.', 'Fingerprint / Face ID active on this device.')
                   : t('فعّل البصمة للدخول السريع والآمن في ثوانٍ.', 'Enable Fingerprint / Face ID for rapid sign-in.')}
@@ -629,14 +791,14 @@ export function DriverWorkspace({
               </Pressable>
             </View>
 
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>{t('دعم الكباتن والتذاكر', 'Fleet Support Tickets')}</Text>
+            <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+              <Text style={[styles.cardTitle, { color: theme.text }]}>{t('دعم الكباتن والتذاكر', 'Fleet Support Tickets')}</Text>
               <TextInput
                 value={ticketForm.subject}
                 onChangeText={(v) => setTicketForm({ ...ticketForm, subject: v })}
                 placeholder={t('الموضوع', 'Subject')}
                 placeholderTextColor="#78716C"
-                style={styles.input}
+                style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
               />
               <TextInput
                 value={ticketForm.message}
@@ -644,18 +806,20 @@ export function DriverWorkspace({
                 placeholder={t('التفاصيل...', 'Details...')}
                 placeholderTextColor="#78716C"
                 multiline
-                style={[styles.input, { minHeight: 68 }]}
+                style={[styles.input, { minHeight: 68, backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
               />
-              <Pressable onPress={submitTicket} style={styles.secondaryBtn}>
-                <Text style={styles.secondaryBtnText}>{t('إرسال لإدارة الأسطول', 'Submit Ticket')}</Text>
+              <Pressable onPress={submitTicket} style={[styles.secondaryBtn, { backgroundColor: theme.cardAlt, borderColor: theme.border }]}>
+                <Text style={[styles.secondaryBtnText, { color: theme.text }]}>{t('إرسال لإدارة الأسطول', 'Submit Ticket')}</Text>
               </Pressable>
               {tickets.slice(0, 3).map((tk) => (
-                <View key={tk.id} style={styles.txRow}>
-                  <Text style={styles.sub}>#{tk.id} {tk.subject} ({tk.status})</Text>
-                  {tk.adminReply ? <Text style={styles.okText}>{tk.adminReply}</Text> : null}
+                <View key={tk.id} style={[styles.txRow, { borderTopColor: theme.border }]}>
+                  <Text style={[styles.sub, { color: theme.muted }]}>#{tk.id} {tk.subject} ({tk.status})</Text>
+                  {tk.adminReply ? <Text style={[styles.okText, { color: theme.success }]}>{tk.adminReply}</Text> : null}
                 </View>
               ))}
             </View>
+
+            <DriverSupportCard lang={lang} theme={theme} />
 
             <Pressable onPress={onLogout} style={styles.logoutBtn}>
               <Text style={styles.logoutBtnText}>{t('تسجيل الخروج', 'Sign Out')}</Text>
@@ -664,7 +828,7 @@ export function DriverWorkspace({
         )}
       </View>
 
-      <View style={styles.tabBar}>
+      <View style={[styles.tabBar, { backgroundColor: theme.tabBg, borderTopColor: theme.border }]}>
         {(
           [
             { key: 'radar', ar: 'الرادار', en: 'Radar' },
@@ -683,34 +847,34 @@ export function DriverWorkspace({
       </View>
 
       {/* Reject Reason Modal */}
-      <Modal visible={Boolean(rejectOfferId)} transparent animationType="fade">
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalSheet}>
-            <Text style={styles.cardTitle}>{t('سبب رفض العرض', 'Decline Offer Reason')}</Text>
+      <Modal visible={Boolean(rejectOfferId)} transparent animationType="fade" onRequestClose={() => setRejectOfferId(null)}>
+        <Pressable onPress={() => setRejectOfferId(null)} style={styles.modalBackdrop}>
+          <Pressable onPress={(e) => e.stopPropagation()} style={[styles.modalSheet, { backgroundColor: theme.card, borderTopColor: theme.border }]}>
+            <Text style={[styles.cardTitle, { color: theme.text }]}>{t('سبب رفض العرض', 'Decline Offer Reason')}</Text>
             <TextInput
               value={rejectReason}
               onChangeText={setRejectReason}
               placeholder={t('ازدحام مروري / بعيد جداً / غير متاح', 'Traffic / Too far / Unavailable')}
               placeholderTextColor="#78716C"
-              style={styles.input}
+              style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
             />
             <View style={styles.rowGap}>
-              <Pressable onPress={() => setRejectOfferId(null)} style={styles.secondaryBtn}>
-                <Text style={styles.secondaryBtnText}>{t('إلغاء', 'Cancel')}</Text>
+              <Pressable onPress={() => setRejectOfferId(null)} style={[styles.secondaryBtn, { backgroundColor: theme.cardAlt, borderColor: theme.border }]}>
+                <Text style={[styles.secondaryBtnText, { color: theme.text }]}>{t('إلغاء', 'Cancel')}</Text>
               </Pressable>
               <Pressable onPress={confirmRejectOffer} style={[styles.rejectBtn, { flex: 1 }]}>
                 <Text style={styles.rejectBtnText}>{t('تأكيد الرفض', 'Confirm Decline')}</Text>
               </Pressable>
             </View>
-          </View>
-        </View>
+          </Pressable>
+        </Pressable>
       </Modal>
 
       {/* Complete Delivery Modal (OTP & Proof Upload) */}
-      <Modal visible={Boolean(deliverOrderModal)} transparent animationType="slide">
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalSheet}>
-            <Text style={styles.cardTitle}>
+      <Modal visible={Boolean(deliverOrderModal)} transparent animationType="slide" onRequestClose={() => setDeliverOrderModal(null)}>
+        <Pressable onPress={() => setDeliverOrderModal(null)} style={styles.modalBackdrop}>
+          <Pressable onPress={(e) => e.stopPropagation()} style={[styles.modalSheet, { backgroundColor: theme.card, borderTopColor: theme.border }]}>
+            <Text style={[styles.cardTitle, { color: theme.text }]}>
               {t('تأكيد تسليم الطلب', 'Complete Delivery')} #{deliverOrderModal?.orderNumber}
             </Text>
             {deliverOrderModal ? (
@@ -728,10 +892,10 @@ export function DriverWorkspace({
               keyboardType="number-pad"
               placeholder={t('رمز التسليم من العميل (OTP)', 'Customer Delivery OTP Code')}
               placeholderTextColor="#78716C"
-              style={styles.input}
+              style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
             />
-            <Pressable onPress={uploadProofPhoto} disabled={uploadingProof} style={styles.secondaryBtn}>
-              <Text style={styles.secondaryBtnText}>
+            <Pressable onPress={uploadProofPhoto} disabled={uploadingProof} style={[styles.secondaryBtn, { backgroundColor: theme.cardAlt, borderColor: theme.border }]}>
+              <Text style={[styles.secondaryBtnText, { color: theme.text }]}>
                 {uploadingProof
                   ? t('جاري رفع الصورة...', 'Uploading photo...')
                   : proofUrl
@@ -740,32 +904,106 @@ export function DriverWorkspace({
               </Text>
             </Pressable>
             <View style={styles.rowGap}>
-              <Pressable onPress={() => setDeliverOrderModal(null)} style={styles.secondaryBtn}>
-                <Text style={styles.secondaryBtnText}>{t('إلغاء', 'Cancel')}</Text>
+              <Pressable onPress={() => setDeliverOrderModal(null)} style={[styles.secondaryBtn, { backgroundColor: theme.cardAlt, borderColor: theme.border }]}>
+                <Text style={[styles.secondaryBtnText, { color: theme.text }]}>{t('إلغاء', 'Cancel')}</Text>
               </Pressable>
               <Pressable onPress={completeDelivery} style={[styles.deliverBtn, { flex: 1 }]}>
                 <Text style={styles.deliverBtnText}>{t('اعتماد التسليم النهائي', 'Confirm Delivered')}</Text>
               </Pressable>
             </View>
-          </View>
-        </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* Sensitive Credentials & Bank Payout Modal */}
+      <Modal visible={sensitiveModal} transparent animationType="slide" onRequestClose={() => setSensitiveModal(false)}>
+        <Pressable onPress={() => setSensitiveModal(false)} style={styles.modalBackdrop}>
+          <Pressable onPress={(e) => e.stopPropagation()} style={[styles.modalSheet, { backgroundColor: theme.card, borderTopColor: theme.border }]}>
+            <Text style={[styles.cardTitle, { color: theme.text }]}>{t('تعديل الحساب البنكي والبريد وكلمة المرور (تحقق أمني)', 'Protected Bank Payout & Account Settings')}</Text>
+            <TextInput
+              value={sensitiveForm.payoutBankName}
+              onChangeText={(v) => setSensitiveForm({ ...sensitiveForm, payoutBankName: v })}
+              placeholder={t('اسم البنك / المحفظة (الكريمي، كاش، سبأ كاش...)', 'Bank / Wallet Provider')}
+              placeholderTextColor="#78716C"
+              style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
+            />
+            <TextInput
+              value={sensitiveForm.payoutAccountNumber}
+              onChangeText={(v) => setSensitiveForm({ ...sensitiveForm, payoutAccountNumber: v })}
+              placeholder={t('رقم الحساب البنكي للتحويل', 'Payout Account Number')}
+              placeholderTextColor="#78716C"
+              style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
+            />
+            <TextInput
+              value={sensitiveForm.payoutHolderName}
+              onChangeText={(v) => setSensitiveForm({ ...sensitiveForm, payoutHolderName: v })}
+              placeholder={t('اسم صاحب الحساب', 'Account Holder Name')}
+              placeholderTextColor="#78716C"
+              style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
+            />
+            <TextInput
+              value={sensitiveForm.email}
+              onChangeText={(v) => setSensitiveForm({ ...sensitiveForm, email: v })}
+              autoCapitalize="none"
+              placeholder={t('البريد الإلكتروني', 'Email')}
+              placeholderTextColor="#78716C"
+              style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
+            />
+            <TextInput
+              value={sensitiveForm.phone}
+              onChangeText={(v) => setSensitiveForm({ ...sensitiveForm, phone: v })}
+              placeholder={t('رقم الجوال', 'Phone')}
+              placeholderTextColor="#78716C"
+              style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
+            />
+            <TextInput
+              value={sensitiveForm.newPassword}
+              onChangeText={(v) => setSensitiveForm({ ...sensitiveForm, newPassword: v })}
+              secureTextEntry
+              placeholder={t('كلمة المرور الجديدة (اختياري)', 'New password (optional)')}
+              placeholderTextColor="#78716C"
+              style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
+            />
+            <TextInput
+              value={sensitiveForm.currentPassword}
+              onChangeText={(v) => setSensitiveForm({ ...sensitiveForm, currentPassword: v })}
+              secureTextEntry
+              placeholder={t('كلمة المرور الحالية للتأكيد', 'Current password to confirm')}
+              placeholderTextColor="#78716C"
+              style={[styles.input, { backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
+            />
+            <View style={styles.rowGap}>
+              <Pressable onPress={() => setSensitiveModal(false)} style={[styles.secondaryBtn, { backgroundColor: theme.cardAlt, borderColor: theme.border }]}>
+                <Text style={[styles.secondaryBtnText, { color: theme.text }]}>{t('إلغاء', 'Cancel')}</Text>
+              </Pressable>
+              <Pressable onPress={() => handleSaveSensitiveProfile(false)} disabled={savingSensitive} style={[styles.goldBtn, { flex: 1 }]}>
+                <Text style={styles.goldBtnText}>{savingSensitive ? '...' : t('حفظ بكلمة المرور', 'Save via Password')}</Text>
+              </Pressable>
+            </View>
+            {bioAvail?.isEnrolled && bioAvail.enrolledCred ? (
+              <Pressable onPress={() => handleSaveSensitiveProfile(true)} disabled={savingSensitive} style={[styles.secondaryBtn, { borderColor: theme.gold }]}>
+                <Text style={[styles.secondaryBtnText, { color: theme.goldBright }]}>🔐 {t('تأكيد وحفظ بالبصمة', 'Confirm & Save via Biometrics')}</Text>
+              </Pressable>
+            ) : null}
+          </Pressable>
+        </Pressable>
       </Modal>
 
       {/* Chat Modal */}
-      <Modal visible={Boolean(chatOrder)} transparent animationType="slide">
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalSheet}>
-            <Text style={styles.cardTitle}>
+      <Modal visible={Boolean(chatOrder)} transparent animationType="slide" onRequestClose={() => setChatOrder(null)}>
+        <Pressable onPress={() => setChatOrder(null)} style={styles.modalBackdrop}>
+          <Pressable onPress={(e) => e.stopPropagation()} style={[styles.modalSheet, { backgroundColor: theme.card, borderTopColor: theme.border }]}>
+            <Text style={[styles.cardTitle, { color: theme.text }]}>
               {t('محادثة الطلب', 'Order Chat')} #{chatOrder?.orderNumber}
             </Text>
             <ScrollView style={{ maxHeight: 220 }}>
               {chatMessages.length === 0 ? (
-                <Text style={styles.sub}>{t('لا توجد رسائل بعد.', 'No messages yet.')}</Text>
+                <Text style={[styles.sub, { color: theme.muted }]}>{t('لا توجد رسائل بعد.', 'No messages yet.')}</Text>
               ) : (
                 chatMessages.map((m) => (
-                  <View key={m.id} style={styles.chatBubble}>
+                  <View key={m.id} style={[styles.chatBubble, { backgroundColor: theme.cardAlt, borderColor: theme.border }]}>
                     <Text style={styles.earnBadge}>{m.senderName}</Text>
-                    <Text style={{ color: COLORS.ink, fontSize: 13 }}>{m.message}</Text>
+                    <Text style={{ color: theme.text, fontSize: 13 }}>{m.message}</Text>
                   </View>
                 ))
               )}
@@ -776,17 +1014,17 @@ export function DriverWorkspace({
                 onChangeText={setChatDraft}
                 placeholder={t('اكتب رسالة للعميل أو المتجر...', 'Message customer or store...')}
                 placeholderTextColor="#78716C"
-                style={[styles.input, { flex: 1 }]}
+                style={[styles.input, { flex: 1, backgroundColor: theme.inputBg, borderColor: theme.inputBorder, color: theme.text }]}
               />
               <Pressable onPress={sendChatMessage} style={styles.goldBtn}>
                 <Text style={styles.goldBtnText}>{t('إرسال', 'Send')}</Text>
               </Pressable>
             </View>
-            <Pressable onPress={() => setChatOrder(null)} style={styles.secondaryBtn}>
-              <Text style={styles.secondaryBtnText}>{t('إغلاق', 'Close')}</Text>
+            <Pressable onPress={() => setChatOrder(null)} style={[styles.secondaryBtn, { backgroundColor: theme.cardAlt, borderColor: theme.border }]}>
+              <Text style={[styles.secondaryBtnText, { color: theme.text }]}>{t('إغلاق', 'Close')}</Text>
             </Pressable>
-          </View>
-        </View>
+          </Pressable>
+        </Pressable>
       </Modal>
     </SafeAreaView>
   );

@@ -7,6 +7,9 @@ export interface AuthUser {
   phone: string;
   roleCode: UserRoleCode;
   preferredLang: 'ar' | 'en';
+  payoutBankName?: string | null;
+  payoutAccountNumber?: string | null;
+  payoutHolderName?: string | null;
 }
 
 export interface DeliveryZone {
@@ -44,6 +47,8 @@ export interface DriverOrderRecord {
   deliveryLat: number;
   deliveryLng: number;
   notes?: string | null;
+  pickupProofUrl?: string | null;
+  proofOfDeliveryUrl?: string | null;
   createdAt: string;
   updatedAt: string;
   store?: {
@@ -77,6 +82,8 @@ export interface DriverDocumentItem {
   docType: string;
   fileUrl: string;
   status: string;
+  resignReason?: string | null;
+  note?: string | null;
   createdAt: string;
 }
 

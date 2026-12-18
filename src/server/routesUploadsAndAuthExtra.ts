@@ -237,8 +237,8 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
         errorCode: roleCode === 'DRIVER' ? 'DRIVER_ACCOUNT_DRIVER_APP_ONLY' : 'ADMIN_ACCOUNT_DESKTOP_ONLY',
         error: 'This biometric credential is not a Customer account.',
         errorAr: roleCode === 'DRIVER'
-          ? 'بصمة هذا الحساب تابعة لتطبيق المندوب (MAWASIL Driver) فقط.'
-          : 'هذا الحساب مخصص للإدارة أو التاجر على برنامج سطح المكتب فقط.',
+          ? 'بصمة هذا الحساب تابعة لتطبيق المندوب (WESAL Driver) فقط.'
+          : 'هذا الحساب مخصص للإدارة أو التاجر على برنامج وِصَال المكتبي فقط.',
       });
       return;
     }
@@ -247,15 +247,15 @@ export function registerUploadsAndExtraAuthRoutes(router: express.Router) {
         errorCode: roleCode === 'CUSTOMER' ? 'CUSTOMER_ACCOUNT_CUSTOMER_APP_ONLY' : 'ADMIN_ACCOUNT_DESKTOP_ONLY',
         error: 'This biometric credential is not a Driver account.',
         errorAr: roleCode === 'CUSTOMER'
-          ? 'بصمة هذا الحساب تابعة لتطبيق العميل (MAWASIL Customer) فقط.'
-          : 'هذا الحساب مخصص للإدارة أو التاجر على برنامج سطح المكتب فقط.',
+          ? 'بصمة هذا الحساب تابعة لتطبيق العميل (WESAL Customer) فقط.'
+          : 'هذا الحساب مخصص للإدارة أو التاجر على برنامج وِصَال المكتبي فقط.',
       });
       return;
     }
     if (body.expectedPortal === 'MOBILE' && !['CUSTOMER', 'DRIVER'].includes(roleCode)) {
       res.status(403).json({
-        error: 'Management accounts use MAWASIL Desktop only',
-        errorAr: 'هذا الحساب مخصص للإدارة أو التاجر على برنامج سطح المكتب فقط',
+        error: 'Management accounts use WESAL Desktop only',
+        errorAr: 'هذا الحساب مخصص للإدارة أو التاجر على برنامج وِصَال المكتبي فقط',
       });
       return;
     }

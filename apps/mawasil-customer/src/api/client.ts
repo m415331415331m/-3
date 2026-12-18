@@ -6,6 +6,10 @@ export const PRODUCTION_API_URL = 'https://mawasil-ultimate-enterprise-ecosystem
 
 const TOKEN_KEY = 'mawasil_customer_session_token';
 const USER_CACHE_KEY = 'mawasil_customer_user_cache';
+const THEME_KEY = 'wesal_customer_theme_v1';
+const LANG_KEY = 'wesal_customer_lang_v1';
+const CART_KEY = 'wesal_customer_cart_v1';
+const OFFLINE_QUEUE_KEY = 'wesal_customer_offline_q_v1';
 
 let memoryToken: string | null = null;
 let SecureStoreModule: typeof import('expo-secure-store') | null = null;
@@ -40,6 +44,124 @@ export function getApiBaseUrl(): string {
     return configUrl.replace(/\/+$/, '');
   }
   return PRODUCTION_API_URL;
+}
+
+export async function getStoredTheme(): Promise<'light' | 'dark'> {
+  try {
+    const val = await AsyncStorage.getItem(THEME_KEY);
+    return val === 'dark' ? 'dark' : 'light';
+  } catch {
+    return 'light';
+  }
+}
+
+export async function setStoredTheme(mode: 'light' | 'dark'): Promise<void> {
+  try {
+    await AsyncStorage.setItem(THEME_KEY, mode);
+  } catch {
+    // ignore
+  }
+}
+
+export async function getStoredLang(): Promise<'ar' | 'en'> {
+  try {
+    const val = await AsyncStorage.getItem(LANG_KEY);
+    return val === 'en' ? 'en' : 'ar';
+  } catch {
+    return 'ar';
+  }
+}
+
+export async function setStoredLang(lang: 'ar' | 'en'): Promise<void> {
+  try {
+    await AsyncStorage.setItem(LANG_KEY, lang);
+  } catch {
+    // ignore
+  }
+}
+
+export async function getStoredCart<T>(): Promise<T[]> {
+  try {
+    const raw = await AsyncStorage.getItem(CART_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function setStoredCart<T>(cart: T[]): Promise<void> {
+  try {
+    if (!cart || cart.length === 0) {
+      await AsyncStorage.removeItem(CART_KEY);
+    } else {
+      await AsyncStorage.setItem(CART_KEY, JSON.stringify(cart));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export interface QueuedMutation {
+  id: string;
+  path: string;
+  method: 'POST' | 'PATCH' | 'DELETE';
+  body?: unknown;
+  createdAt: string;
+}
+
+export async function queueCustomerMutation(mutation: Omit<QueuedMutation, 'id' | 'createdAt'>): Promise<void> {
+  try {
+    const raw = await AsyncStorage.getItem(OFFLINE_QUEUE_KEY);
+    const list: QueuedMutation[] = raw ? JSON.parse(raw) : [];
+    list.push({
+      ...mutation,
+      id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      createdAt: new Date().toISOString(),
+    });
+    await AsyncStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(list.slice(-30)));
+  } catch {
+    // ignore
+  }
+}
+
+export async function getQueuedMutationsCount(): Promise<number> {
+  try {
+    const raw = await AsyncStorage.getItem(OFFLINE_QUEUE_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list.length : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export async function flushCustomerQueue(): Promise<number> {
+  try {
+    const raw = await AsyncStorage.getItem(OFFLINE_QUEUE_KEY);
+    const list: QueuedMutation[] = raw ? JSON.parse(raw) : [];
+    if (list.length === 0) return 0;
+    const remaining: QueuedMutation[] = [];
+    let sent = 0;
+    for (const item of list) {
+      try {
+        await apiRequest(item.path, { method: item.method, body: item.body });
+        sent += 1;
+      } catch (err) {
+        const msg = (err as Error).message || '';
+        if (msg.includes('مهلة') || msg.toLowerCase().includes('network') || msg.toLowerCase().includes('fetch')) {
+          remaining.push(item);
+        }
+      }
+    }
+    if (remaining.length === 0) {
+      await AsyncStorage.removeItem(OFFLINE_QUEUE_KEY);
+    } else {
+      await AsyncStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(remaining));
+    }
+    return sent;
+  } catch {
+    return 0;
+  }
 }
 
 export async function getStoredToken(): Promise<string | null> {
@@ -100,6 +222,29 @@ export async function getCachedUser<T>(): Promise<T | null> {
   } catch {
     return null;
   }
+}
+
+export async function verifySensitiveAction(payload: {
+  currentPassword?: string;
+  deviceId?: string;
+  deviceSecret?: string;
+}): Promise<{ actionProof: string; expiresAt: string }> {
+  return apiRequest<{ actionProof: string; expiresAt: string }>('/api/auth/verify-action', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export async function patchSensitiveProfile<T>(payload: {
+  actionProof: string;
+  email?: string;
+  phone?: string;
+  newPassword?: string;
+}): Promise<{ ok: boolean; user: T }> {
+  return apiRequest<{ ok: boolean; user: T }>('/api/auth/sensitive-profile', {
+    method: 'PATCH',
+    body: payload,
+  });
 }
 
 export async function apiRequest<T>(

@@ -3,14 +3,17 @@ import { ActivityIndicator, Platform, Pressable, ScrollView, StatusBar, StyleShe
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { apiRequest } from '../api/client';
-import { COLORS } from '../theme';
+import { DriverSupportCard } from '../components/DriverSupportCard';
+import { COLORS, getDriverTheme, type ThemeMode } from '../theme';
 import type { AuthUser, DriverDocumentItem, DriverProfile } from '../types';
 
 interface DriverPendingScreenProps {
   user: AuthUser;
   driver: DriverProfile;
   lang: 'ar' | 'en';
+  themeMode: ThemeMode;
   onToggleLang: () => void;
+  onToggleTheme: () => void;
   onRefreshProfile: () => Promise<void>;
   onLogout: () => Promise<void>;
 }
@@ -19,13 +22,16 @@ export function DriverPendingScreen({
   user,
   driver,
   lang,
+  themeMode,
   onToggleLang,
+  onToggleTheme,
   onRefreshProfile,
   onLogout,
 }: DriverPendingScreenProps) {
   const isAr = lang === 'ar';
   const t = (ar: string, en: string) => (isAr ? ar : en);
   const insets = useSafeAreaInsets();
+  const theme = getDriverTheme(themeMode);
 
   const [docs, setDocs] = useState<DriverDocumentItem[]>([]);
   const [loadingDocs, setLoadingDocs] = useState(true);
@@ -48,7 +54,7 @@ export function DriverPendingScreen({
     loadDocs();
   }, [loadDocs]);
 
-  const pickAndUpload = async (docType: 'NATIONAL_ID' | 'DRIVER_LICENSE' | 'VEHICLE_REG') => {
+  const pickAndUpload = async (docType: 'NATIONAL_ID' | 'DRIVER_LICENSE' | 'VEHICLE_REG', existingDoc?: DriverDocumentItem) => {
     setErr('');
     setMsg('');
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -73,11 +79,22 @@ export function DriverPendingScreen({
           entityType: 'DRIVER',
         },
       });
-      await apiRequest('/api/driver/documents', {
-        method: 'POST',
-        body: { docType, fileUrl: up.fileUrl },
-      });
-      setMsg(t('تم رفع الوثيقة بنجاح وهي قيد المراجعة.', 'Document uploaded cleanly for KYC review.'));
+      if (existingDoc && existingDoc.status === 'NEEDS_RESIGN') {
+        await apiRequest(`/api/driver/documents/${existingDoc.id}/resign`, {
+          method: 'POST',
+          body: {
+            fileUrl: up.fileUrl,
+            note: t('تمت إعادة رفع الوثيقة الموقّعة', 'Re-signed document uploaded'),
+          },
+        });
+        setMsg(t('تمت إعادة رفع الوثيقة الموقّعة وإرسالها للمراجعة الفورية.', 'Re-signed document submitted for instant admin review.'));
+      } else {
+        await apiRequest('/api/driver/documents', {
+          method: 'POST',
+          body: { docType, fileUrl: up.fileUrl },
+        });
+        setMsg(t('تم رفع الوثيقة بنجاح وهي قيد المراجعة.', 'Document uploaded cleanly for KYC review.'));
+      }
       await loadDocs();
     } catch (e) {
       setErr((e as Error).message);
@@ -86,31 +103,40 @@ export function DriverPendingScreen({
     }
   };
 
+  const hasResignRequired = docs.some((d) => d.status === 'NEEDS_RESIGN');
+
   return (
-    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right', 'bottom']}>
-      <StatusBar barStyle="light-content" backgroundColor={COLORS.obsidian} />
-      <View style={styles.header}>
-        <Pressable onPress={onToggleLang} style={styles.pillBtn}>
-          <Text style={styles.pillBtnText}>{isAr ? 'EN' : 'عربي'}</Text>
-        </Pressable>
+    <SafeAreaView style={[styles.safeArea, { backgroundColor: theme.headerBg }]} edges={['top', 'left', 'right', 'bottom']}>
+      <StatusBar barStyle="light-content" backgroundColor={theme.headerBg} />
+      <View style={[styles.header, { backgroundColor: theme.headerBg, borderBottomColor: theme.headerBorder }]}>
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <Pressable onPress={onToggleTheme} style={styles.pillBtn}>
+            <Text style={styles.pillBtnText}>{themeMode === 'dark' ? '☀️' : '🌙'}</Text>
+          </Pressable>
+          <Pressable onPress={onToggleLang} style={styles.pillBtn}>
+            <Text style={styles.pillBtnText}>{isAr ? 'EN' : 'عربي'}</Text>
+          </Pressable>
+        </View>
         <View style={{ alignItems: isAr ? 'flex-end' : 'flex-start' }}>
-          <Text style={styles.brand}>MAWASIL DRIVER · KYC</Text>
+          <Text style={styles.brand}>{t('وِصَال للمندوب | WESAL · KYC', 'WESAL DRIVER · KYC')}</Text>
           <Text style={styles.sub}>{user.fullName}</Text>
         </View>
       </View>
 
       <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={[styles.scrollPad, { paddingBottom: Math.max(insets.bottom, 24) + 56 }]}
+        style={[styles.scroll, { backgroundColor: theme.bg }]}
+        contentContainerStyle={[styles.scrollPad, { paddingBottom: Math.max(insets.bottom, 24) + 64 }]}
       >
-        <View style={styles.statusCard}>
-          <Text style={styles.statusTag}>
-            {driver.verificationStatus === 'REJECTED'
-              ? t('مرفوض — يرجى إعادة رفع الوثائق', 'KYC Rejected — Please re-upload')
-              : t('قيد المراجعة والاعتماد من الإدارة', 'Pending Admin Verification')}
+        <View style={[styles.statusCard, { backgroundColor: theme.card }]}>
+          <Text style={[styles.statusTag, { color: driver.verificationStatus === 'REJECTED' ? theme.danger : theme.warning }]}>
+            {hasResignRequired
+              ? t('مطلوب إعادة توقيع ورفع وثيقة محددة من الإدارة', 'Re-Signature Requested by Admin')
+              : driver.verificationStatus === 'REJECTED'
+                ? t('مرفوض — يرجى إعادة رفع الوثائق', 'KYC Rejected — Please re-upload')
+                : t('قيد المراجعة والاعتماد من الإدارة', 'Pending Admin Verification')}
           </Text>
-          <Text style={styles.title}>{t('توثيق حساب الكابتن الميداني', 'Driver Fleet Onboarding Verification')}</Text>
-          <Text style={styles.desc}>
+          <Text style={[styles.title, { color: theme.text }]}>{t('توثيق حساب الكابتن الميداني', 'Driver Fleet Onboarding Verification')}</Text>
+          <Text style={[styles.desc, { color: theme.muted }]}>
             {t(
               'بعد رفع صور الهوية الوطنية ورخصة القيادة واستمارة المركبة واعتمادها من مركز العمليات، ستفتح لك شاشة استقبال الطلبات مباشرة.',
               'Upload your National ID, Driver License, and Vehicle Registration. Dispatch Radar unlocks immediately once approved by Operations.',
@@ -121,11 +147,11 @@ export function DriverPendingScreen({
           </Text>
         </View>
 
-        {err ? <Text style={styles.errText}>{err}</Text> : null}
-        {msg ? <Text style={styles.okText}>{msg}</Text> : null}
+        {err ? <Text style={[styles.errText, { backgroundColor: theme.dangerBg, color: theme.danger }]}>{err}</Text> : null}
+        {msg ? <Text style={[styles.okText, { backgroundColor: theme.successBg, color: theme.success }]}>{msg}</Text> : null}
 
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>{t('وثائق التوثيق المطلوبة (KYC)', 'Required Verification Documents')}</Text>
+        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+          <Text style={[styles.cardTitle, { color: theme.text }]}>{t('وثائق التوثيق المطلوبة (KYC)', 'Required Verification Documents')}</Text>
           {(
             [
               { type: 'NATIONAL_ID', ar: 'صورة الهوية الوطنية', en: 'National ID Photo' },
@@ -134,23 +160,35 @@ export function DriverPendingScreen({
             ] as const
           ).map((item) => {
             const uploaded = docs.find((d) => d.docType === item.type);
+            const needsResign = uploaded?.status === 'NEEDS_RESIGN';
             return (
-              <View key={item.type} style={styles.docRow}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.docLabel}>{isAr ? item.ar : item.en}</Text>
-                  <Text style={styles.sub}>
-                    {uploaded ? `${t('الحالة:', 'Status:')} ${uploaded.status}` : t('لم يتم الرفع بعد', 'Not uploaded yet')}
+              <View key={item.type} style={[styles.docRow, { borderTopColor: theme.border }]}>
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={[styles.docLabel, { color: theme.text }]}>{isAr ? item.ar : item.en}</Text>
+                  <Text style={[styles.sub, { color: needsResign ? theme.warning : theme.muted }]}>
+                    {uploaded
+                      ? needsResign
+                        ? t('⚠️ مطلوب إعادة التوقيع والرفع', '⚠️ Re-Signature Requested')
+                        : `${t('الحالة:', 'Status:')} ${uploaded.status}`
+                      : t('لم يتم الرفع بعد', 'Not uploaded yet')}
                   </Text>
+                  {needsResign && uploaded?.resignReason ? (
+                    <Text style={{ color: theme.warning, fontSize: 11, fontWeight: '700' }}>
+                      {t('السبب:', 'Reason:')} {uploaded.resignReason}
+                    </Text>
+                  ) : null}
                 </View>
                 <Pressable
-                  onPress={() => pickAndUpload(item.type)}
+                  onPress={() => pickAndUpload(item.type, uploaded)}
                   disabled={uploadingType === item.type}
-                  style={styles.goldBtn}
+                  style={[styles.goldBtn, needsResign && { backgroundColor: theme.warning }]}
                 >
                   {uploadingType === item.type ? (
                     <ActivityIndicator color={COLORS.obsidian} />
                   ) : (
-                    <Text style={styles.goldBtnText}>{uploaded ? t('تحديث', 'Replace') : t('رفع الآن', 'Upload')}</Text>
+                    <Text style={styles.goldBtnText}>
+                      {needsResign ? t('إعادة التوقيع والرفع', 'Re-Sign & Upload') : uploaded ? t('تحديث', 'Replace') : t('رفع الآن', 'Upload')}
+                    </Text>
                   )}
                 </Pressable>
               </View>
@@ -163,8 +201,10 @@ export function DriverPendingScreen({
           <Text style={styles.refreshBtnText}>{t('تحديث حالة الاعتماد الآن', 'Check Approval Status Now')}</Text>
         </Pressable>
 
-        <Pressable onPress={onLogout} style={styles.logoutBtn}>
-          <Text style={styles.logoutBtnText}>{t('تسجيل الخروج', 'Sign Out')}</Text>
+        <DriverSupportCard lang={lang} theme={theme} />
+
+        <Pressable onPress={onLogout} style={[styles.logoutBtn, { backgroundColor: theme.dangerBg }]}>
+          <Text style={[styles.logoutBtnText, { color: theme.danger }]}>{t('تسجيل الخروج', 'Sign Out')}</Text>
         </Pressable>
       </ScrollView>
     </SafeAreaView>

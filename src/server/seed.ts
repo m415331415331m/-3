@@ -289,16 +289,18 @@ async function runIdempotentSeed(): Promise<void> {
       .values({
         key: 'company_profile',
         valueJson: {
-          brandNameAr: 'منظومة مواصل للتوصيل والتجارة',
-          brandNameEn: 'MAWASIL Delivery & Commerce Ecosystem',
-          missionAr: 'تمكين المتاجر والمطاعم والصيدليات والمناديب ببنية تشغيلية موحدة وعادلة.',
-          missionEn: 'Empowering merchants, pharmacies, and independent drivers with unified operations.',
+          brandNameAr: 'منظومة وِصَال | WESAL للتوصيل والتجارة الذكية',
+          brandNameEn: 'WESAL Smart Delivery & Commerce Ecosystem',
+          missionAr: 'تمكين المتاجر والمطاعم والصيدليات والمناديب ببنية تشغيلية موحدة وعادلة وسريعة.',
+          missionEn: 'Empowering merchants, pharmacies, and independent drivers with fast, unified operations.',
           visionAr: 'بنية لوجستية رقمية موثوقة تخدم المدن والمحافظات اليمنية وتدعم التوسع الإقليمي.',
           visionEn: 'Reliable digital logistics infrastructure built for Yemen and adaptable across regions.',
-          officialEmail: '',
-          officialPhone: '',
-          hqAddressAr: '',
-          hqAddressEn: '',
+          officialEmail: 'support@wesal.ye',
+          officialPhone: '+967 771 540 727',
+          supportTeamAr: 'أُنشئ بواسطة شركة معمري تيك البرمجيات للمهندس محمود المعمري',
+          supportTeamEn: 'Engineered by Maamari Tech Software — Eng. Mahmoud Al-Maamari',
+          hqAddressAr: 'صنعاء — الجمهورية اليمنية',
+          hqAddressEn: 'Sanaa — Republic of Yemen',
           commercialReg: '',
           careersOpeningsAr: 'لا توجد شواغر منشورة حالياً — يمكن التواصل عبر صفحة التوظيف لحفظ ملفك.',
           careersOpeningsEn: 'No published openings at this moment — submit your application via Careers.',
@@ -909,6 +911,8 @@ async function runIdempotentSeed(): Promise<void> {
             minOrderAmount: spec.minOrderAmount,
             deliveryFee: spec.deliveryFee,
             prepTimeMins: spec.prepTimeMins,
+            loadStatus: spec.slug === 'qasr-saba-royal-kitchen' ? 'BUSY' : 'NORMAL',
+            extraPrepMins: spec.slug === 'qasr-saba-royal-kitchen' ? 10 : 0,
             isOpen: true,
             ratingAvg: spec.ratingAvg,
           })
@@ -977,6 +981,16 @@ async function runIdempotentSeed(): Promise<void> {
       .insert(coupons)
       .values([
         {
+          code: 'WESAL15',
+          discountType: 'PERCENT',
+          discountValue: '15.00',
+          minOrderAmount: '2000.00',
+          maxDiscount: '3000.00',
+          usageLimit: 500,
+          expiresAt: nextYearExpiresAt,
+          isActive: true,
+        },
+        {
           code: 'MAWASIL15',
           discountType: 'PERCENT',
           discountValue: '15.00',
@@ -1003,10 +1017,10 @@ async function runIdempotentSeed(): Promise<void> {
     if ((promoCount[0]?.value ?? 0) === 0) {
       await tx.insert(promotions).values([
         {
-          titleAr: 'خصم 15% على طلبات المطاعم والمتاجر المعتمدة',
-          titleEn: '15% Off Verified Restaurants & Markets',
-          subtitleAr: 'استخدم الكود MAWASIL15 عند إتمام الطلب بحد أقصى 3,000 ر.ي',
-          subtitleEn: 'Apply code MAWASIL15 at checkout (up to 3,000 YER)',
+          titleAr: 'خصم 15% من وِصَال | WESAL على طلبات المطاعم والمتاجر المعتمدة',
+          titleEn: '15% Off WESAL Verified Restaurants & Markets',
+          subtitleAr: 'استخدم الكود WESAL15 عند إتمام الطلب بحد أقصى 3,000 ر.ي',
+          subtitleEn: 'Apply code WESAL15 at checkout (up to 3,000 YER)',
           bannerUrl: '/assets/catalog/yemeni-cuisine.jpg',
           isActive: true,
         },

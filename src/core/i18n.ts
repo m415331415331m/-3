@@ -42,12 +42,20 @@ export function formatMoney(
 
 export const translations = {
   brand: {
-    name: { ar: 'مواصل', en: 'MAWASIL' },
+    name: { ar: 'وِصَال | WESAL', en: 'WESAL' },
     tagline: {
-      ar: 'منظومة التوصيل والتجارة السريعة القابلة للتخصيص',
-      en: 'Enterprise Delivery & Commerce Ecosystem',
+      ar: 'منظومة التوصيل والتجارة الذكية المتكاملة',
+      en: 'Smart Enterprise Delivery & Commerce Ecosystem',
     },
     currency: { ar: 'ر.ي', en: 'YER' },
+  },
+  support: {
+    teamLabel: {
+      ar: 'أُنشئ بواسطة شركة معمري تيك البرمجيات للمهندس محمود المعمري',
+      en: 'Engineered by Maamari Tech Software — Eng. Mahmoud Al-Maamari',
+    },
+    phone: '+967 771 540 727',
+    telUri: 'tel:+967771540727',
   },
   nav: {
     marketplace: { ar: 'المتاجر', en: 'Stores' },
@@ -59,7 +67,7 @@ export const translations = {
     corporateSite: { ar: 'الشركة', en: 'Company' },
     desktopApp: { ar: 'تطبيق سطح المكتب', en: 'Desktop Console' },
     services: { ar: 'الخدمات', en: 'Services' },
-    about: { ar: 'عن مواصل', en: 'About' },
+    about: { ar: 'عن وِصَال', en: 'About WESAL' },
     faq: { ar: 'الأسئلة الشائعة', en: 'FAQ' },
     contact: { ar: 'تواصل معنا', en: 'Contact' },
     downloads: { ar: 'التطبيقات', en: 'Downloads' },
@@ -122,7 +130,7 @@ export const translations = {
     deliveryFee: { ar: 'رسوم التوصيل', en: 'Delivery Fee' },
     discount: { ar: 'الخصم', en: 'Discount' },
     total: { ar: 'الإجمالي المستحق', en: 'Total Due' },
-    couponLabel: { ar: 'كود الخصم (جرّب MAWASIL20)', en: 'Coupon Code (Try MAWASIL20)' },
+    couponLabel: { ar: 'كود الخصم (جرّب WESAL15)', en: 'Promo Code (Try WESAL15)' },
     applyCoupon: { ar: 'تطبيق', en: 'Apply' },
     paymentMethod: { ar: 'طريقة الدفع', en: 'Payment Method' },
     cod: { ar: 'الدفع عند الاستلام (نقدي / شبكة)', en: 'Cash on Delivery (COD)' },

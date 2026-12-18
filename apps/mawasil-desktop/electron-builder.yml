@@ -1,5 +1,5 @@
 appId: com.mawasil.desktop
-productName: MAWASIL GOLD
+productName: WESAL Desktop
 directories:
   output: release
 files:
@@ -20,4 +20,7 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: MAWASIL GOLD Desktop
+  installerLanguages:
+    - ar-SA
+    - en-US
+  shortcutName: WESAL Desktop — وِصَال

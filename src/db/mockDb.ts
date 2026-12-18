@@ -14,6 +14,8 @@ const COMPOSITE_UNIQUES: Record<string, string[][]> = {
   role_permissions: [['roleId', 'permissionId']],
   store_staff: [['storeId', 'userId']],
   favorites: [['customerId', 'storeId']],
+  biometric_credentials: [['userId', 'deviceId']],
+  push_tokens: [['userId', 'appId']],
 };
 
 const dialect = new PgDialect();
@@ -303,12 +305,12 @@ class InMemoryDatabase {
     return out;
   }
 
-  private hasConflict(meta: TableMeta, candidate: Row, target?: any): boolean {
+  private findConflictRow(meta: TableMeta, candidate: Row, target?: any): Row | undefined {
     const rows = this.getRows(meta.name);
     if (target) {
       const targets = Array.isArray(target) ? target : [target];
       const targetJsKeys = targets.map((t: PgColumn) => meta.sqlToJs[t.name] ?? t.name);
-      return rows.some((existing) =>
+      return rows.find((existing) =>
         targetJsKeys.every((k) => existing[k] !== null && existing[k] !== undefined && valuesEqual(existing[k], candidate[k])),
       );
     }
@@ -316,21 +318,23 @@ class InMemoryDatabase {
     const compositeGroups = COMPOSITE_UNIQUES[meta.name];
     if (compositeGroups) {
       for (const group of compositeGroups) {
-        if (rows.some((existing) => group.every((k) => valuesEqual(existing[k], candidate[k])))) {
-          return true;
-        }
+        const hit = rows.find((existing) => group.every((k) => valuesEqual(existing[k], candidate[k])));
+        if (hit) return hit;
       }
     }
 
     for (const [jsKey, col] of Object.entries(meta.columns)) {
       if ((col as any).isUnique && candidate[jsKey] !== null && candidate[jsKey] !== undefined) {
-        if (rows.some((existing) => valuesEqual(existing[jsKey], candidate[jsKey]))) {
-          return true;
-        }
+        const hit = rows.find((existing) => valuesEqual(existing[jsKey], candidate[jsKey]));
+        if (hit) return hit;
       }
     }
 
-    return false;
+    return undefined;
+  }
+
+  private hasConflict(meta: TableMeta, candidate: Row, target?: any): boolean {
+    return Boolean(this.findConflictRow(meta, candidate, target));
   }
 
   select(fields?: Record<string, any>) {
@@ -476,6 +480,12 @@ class InMemoryDatabase {
       then(onFulfilled?: (val: Row[]) => any, onRejected?: (err: any) => any) {
         return Promise.resolve().then(executeSelect).then(onFulfilled, onRejected);
       },
+      catch(onRejected?: (err: any) => any) {
+        return Promise.resolve().then(executeSelect).catch(onRejected);
+      },
+      finally(onFinally?: () => void) {
+        return Promise.resolve().then(executeSelect).finally(onFinally);
+      },
     };
     return builder;
   }
@@ -486,6 +496,7 @@ class InMemoryDatabase {
     let valuesList: Row[] = [];
     let ignoreConflicts = false;
     let conflictTarget: any;
+    let conflictUpdateSet: Row | undefined;
     let shouldReturn = false;
 
     const executeInsert = (): Row[] => {
@@ -493,7 +504,20 @@ class InMemoryDatabase {
       const inserted: Row[] = [];
       for (const raw of valuesList) {
         const prepared = self.applyRowDefaults(meta, raw);
-        if (ignoreConflicts && self.hasConflict(meta, prepared, conflictTarget)) {
+        const existing = (ignoreConflicts || conflictUpdateSet) ? self.findConflictRow(meta, prepared, conflictTarget) : undefined;
+        if (existing) {
+          if (conflictUpdateSet) {
+            const ctx: RowContext = { [meta.name]: existing };
+            for (const [key, val] of Object.entries(conflictUpdateSet)) {
+              if (val === undefined) continue;
+              if (is(val, SQL)) {
+                existing[key] = self.evaluateSqlExpression(val, ctx);
+              } else {
+                existing[key] = val;
+              }
+            }
+            inserted.push(structuredClone(existing));
+          }
           continue;
         }
         tableRows.push(prepared);
@@ -512,12 +536,23 @@ class InMemoryDatabase {
         conflictTarget = opts?.target;
         return builder;
       },
+      onConflictDoUpdate(opts: { target: any; set: Row }) {
+        conflictTarget = opts.target;
+        conflictUpdateSet = opts.set;
+        return builder;
+      },
       returning() {
         shouldReturn = true;
         return builder;
       },
       then(onFulfilled?: (val: Row[]) => any, onRejected?: (err: any) => any) {
         return Promise.resolve().then(executeInsert).then(onFulfilled, onRejected);
+      },
+      catch(onRejected?: (err: any) => any) {
+        return Promise.resolve().then(executeInsert).catch(onRejected);
+      },
+      finally(onFinally?: () => void) {
+        return Promise.resolve().then(executeInsert).finally(onFinally);
       },
     };
     return builder;
@@ -566,6 +601,12 @@ class InMemoryDatabase {
       then(onFulfilled?: (val: Row[]) => any, onRejected?: (err: any) => any) {
         return Promise.resolve().then(executeUpdate).then(onFulfilled, onRejected);
       },
+      catch(onRejected?: (err: any) => any) {
+        return Promise.resolve().then(executeUpdate).catch(onRejected);
+      },
+      finally(onFinally?: () => void) {
+        return Promise.resolve().then(executeUpdate).finally(onFinally);
+      },
     };
     return builder;
   }
@@ -601,6 +642,12 @@ class InMemoryDatabase {
       },
       then(onFulfilled?: (val: Row[]) => any, onRejected?: (err: any) => any) {
         return Promise.resolve().then(executeDelete).then(onFulfilled, onRejected);
+      },
+      catch(onRejected?: (err: any) => any) {
+        return Promise.resolve().then(executeDelete).catch(onRejected);
+      },
+      finally(onFinally?: () => void) {
+        return Promise.resolve().then(executeDelete).finally(onFinally);
       },
     };
     return builder;

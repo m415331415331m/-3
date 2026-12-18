@@ -37,7 +37,7 @@ function createWindow(): void {
     height: 880,
     minWidth: 1080,
     minHeight: 720,
-    title: 'MAWASIL GOLD — منظومة العمليات والإدارة',
+    title: 'وِصَال | WESAL Desktop — لوحة العمليات والإدارة',
     icon: path.join(__dirname, '..', 'assets', 'icon.png'),
     backgroundColor: '#0D0E11',
     webPreferences: {
@@ -62,7 +62,7 @@ app.whenReady().then(() => {
 
   ipcMain.handle('mawasil:save-export', async (_event, payload: { filename: string; content: string }) => {
     const result = await dialog.showSaveDialog({
-      defaultPath: payload.filename || 'mawasil-export.csv',
+      defaultPath: payload.filename || 'wesal-export.csv',
     });
     if (result.canceled || !result.filePath) {
       return { saved: false };

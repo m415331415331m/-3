@@ -1,26 +1,36 @@
-# MAWASIL GOLD — Consolidated Test & Build Verification Report
+# وِصَال | WESAL — Consolidated Test & Build Verification Report
 
-- **Project**: MAWASIL GOLD Enterprise Delivery Ecosystem (`v2.1.0`)
-- **Execution Environment**: Linux Container (`Node.js v22`, PostgreSQL Cloud SQL `europe-west1`)
+- **Project**: وِصَال | WESAL Enterprise Delivery & Commerce Ecosystem
+- **Execution Environment**: Linux Container (`Node.js` + Vite + Express + Drizzle ORM)
+- **Production API URL Preserved**: `https://mawasil-ultimate-enterprise-ecosystem.ai.studio`
 
-## 1. Automated Unit & Integration Tests
-Command: `npx --yes tsx --test src/core/*.test.ts tests/e2e_ecosystem.test.ts`
-- **Core Domain Unit Tests (`src/core/*.test.ts`)**: **14 / 14 PASSED**
-  - `dispatchEngine.test.ts`: 3 / 3 passed
-  - `geo.test.ts`: 4 / 4 passed
-  - `orderEngine.test.ts`: 3 / 3 passed
-  - `pricingEngine.test.ts`: 4 / 4 passed
-- **Full Ecosystem Integration Suite (`tests/e2e_ecosystem.test.ts`)**: **1 / 1 (comprehensive multi-actor lifecycle) PASSED**
-- **Total Suite Result**: **15 / 15 PASSED, 0 FAILED**
+## 1. Automated Unit & End-to-End Integration Tests
+Command: `npx tsx --test src/core/*.test.ts src/server/*.test.ts tests/e2e_ecosystem.test.ts`
 
-## 2. TypeScript, Build & Bundle Verification
-| Component | Check Command | Result | Notes |
+- **Core & Server Unit Tests (`src/core/*.test.ts`, `src/server/*.test.ts`)**: **24 / 24 PASSED**
+  - `discountEngine.test.ts`: 3 / 3 passed (single-approval lock, duplicate approval block, bounded redemption)
+  - `dispatchEngine.test.ts`: 3 / 3 passed (zone & GPS candidate ranking, exclusion list)
+  - `geo.test.ts`: 4 / 4 passed (Haversine distance, radius check, ETA, route interpolation)
+  - `offlineQueue.test.ts`: 2 / 2 passed (idempotency deduplication, bounded exponential backoff)
+  - `orderEngine.test.ts`: 3 / 3 passed (state transitions, invalid transition rejection, role permissions)
+  - `pricingEngine.test.ts`: 4 / 4 passed (YER distance fees, percentage coupons, refund bounds)
+  - `reorderEngine.test.ts`: 2 / 2 passed (price diff & unavailable items detection)
+  - `githubReleases.test.ts`: 3 / 3 passed (Customer/Driver/Desktop GitHub asset matching & URL safety)
+- **Full Ecosystem Integration Suite (`tests/e2e_ecosystem.test.ts`)**: **1 / 1 PASSED**
+  - Verified `/api/health`, `/api/public/site-config`, `/api/public/stores`, `/api/public/offers` (`WESAL15`, `MAWASIL15`, `YEMEN500`), WebSocket unauthenticated rejection (`4001`), role portal isolation (`CUSTOMER_APP`, `DRIVER_APP`, `DESKTOP`, `WEB`), biometric registration/login/reset/disable, file magic-byte upload guard (`415`), Merchant KDS, Driver onboarding & GPS batch sync, idempotent WALLET checkout, pickup proof capture (`pickupProofUrl`), OTP handover, wallet refunds on cancel/reject, session revocation (`401`), Store `VERY_BUSY` load status, One-Time Discount single-approval lock (`409` duplicate block & `409` double-redeem block), KYC `NEEDS_RESIGN` driver re-signing, Reorder Price Diff (`oldUnitPrice` / `newUnitPrice`), and Biometric/Password Step-Up Verification (`403` without `actionProof`, `200` after `/api/auth/verify-action`).
+- **Total Automated Result**: **25 / 25 PASSED, 0 FAILED**
+
+## 2. TypeScript & Build Verification Across All Workspaces
+| Component | Verification Command | Result | Output / Measured Size |
 | --- | --- | --- | --- |
-| Central Backend & Public Web (`src/`, `server.ts`) | `compile_applet`, `lint_applet`, `npm run build` | **PASSED** | `vite` production bundle built to `dist/` |
-| Unified Android Mobile (`apps/mawasil-mobile`) | `npx tsc --noEmit`, `npx expo export --platform web`, `npx expo prebuild --platform android --clean --no-install` | **PASSED** | Generated `com.mawasil.app` Android config & Metro bundle (`1811 modules`); APK binary compiled in GitHub Actions |
-| Unified Desktop Console (`apps/mawasil-desktop`) | `npx tsc -p tsconfig.json --noEmit`, `npx tsc -p tsconfig.electron.json --noEmit`, `npm run build` | **PASSED** | Electron main + Vite renderer (`1664 modules`) compiled; Windows `.exe` built in GitHub Actions |
+| Central Backend & Web Storefront (`src/`, `server.ts`) | `compile_applet` (`vite build`), `lint_applet` (`tsc --noEmit`) | **PASSED** | `dist/` = **3.4 MB** (`0` TS/Vite errors) |
+| Customer Mobile (`apps/mawasil-customer`) | `npm --prefix apps/mawasil-customer run typecheck` | **PASSED** | `tsc --noEmit` exited 0 |
+| Driver Mobile (`apps/mawasil-driver`) | `npm --prefix apps/mawasil-driver run typecheck` | **PASSED** | `tsc --noEmit` exited 0 |
+| Desktop Console (`apps/mawasil-desktop`) | `npx tsc -p tsconfig.json --noEmit`, `npx tsc -p tsconfig.electron.json --noEmit`, `npm --prefix apps/mawasil-desktop run build` | **PASSED** | `dist-renderer` = **581 KB**, `dist-electron` = **5.0 KB** |
+| Source Codebase Size (excl. `node_modules`/`.git`/builds) | `du -sh --exclude=... .` | **PASSED** | **6.3 MB** (strictly under **250 MB** limit) |
 
-## 3. Visual & UI Inspection (`playwright-cli` / Headless Chromium)
-- **Public Web (`http://localhost:3000`)**: Arabic (`RTL`) & English (`LTR`) across `/`, `/stores`, `/downloads`, `/company`, `/partner`, and `/merchant` restriction guard (`1440x900` & `390x844`) — **0 console errors**.
-- **Desktop Console (`apps/mawasil-desktop/dist-renderer`)**: Login, Merchant Partner registration, Merchant Workspace, Operations Admin Workspace, and System Admin Workspace (`1440x900`) — **0 console errors** after fixing `/api/merchant/stores` + `/api/merchant/staff` query alignment.
-- **Unified Mobile (`apps/mawasil-mobile/dist`)**: Customer Home, Unified AuthGate, Driver Registration, and Driver Pending KYC Gate (`390x844`).
+> Native release binaries (`MAWASIL-Customer.apk`, `MAWASIL-Customer-iOS.ipa`, `MAWASIL-Driver.apk`, `MAWASIL-Driver-iOS.ipa`, `MAWASIL-Desktop-Setup.exe`) are compiled and signed on GitHub Actions runners via `.github/workflows/mawasil-release.yml` with Node.js 24, Android R8/ProGuard shrinking, and automated `< 250 MB` artifact assertions.
+
+## 3. Live Headless Chromium Inspection (`playwright-cli`)
+- **Desktop `1440x900`**: Inspected `/` (Arabic RTL Light Mode & English LTR Dark Mode), `/company`, and `/downloads`. Confirmed zero console errors, zero horizontal overflow (`scrollWidth: 1440`), busy kitchen load badge (`ضغط متوسط (+10 د)` / `Busy Kitchen (+10 m)`), Light/Dark toggle, and Maamari Tech Technical Support attribution (`+967 771 540 727`).
+- **Mobile `390x844`**: Detected and resolved a `35px` header overflow in Round 1, then confirmed zero overflow in Round 2 (`scrollWidth: 390`, `mobileOverflow: false`), responsive bottom navigation bar, and `0` console errors.
