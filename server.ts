@@ -6,12 +6,16 @@ import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
 import { createApiRouter } from './src/server/routes.ts';
 import { rateLimit } from './src/server/rateLimit.ts';
+import { ensureSeeded } from './src/server/seed.ts';
 import { wsHub } from './src/server/wsHub.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 async function startServer() {
+  void ensureSeeded().catch((err) => {
+    console.warn('Initial background seed warning:', (err as Error)?.message || err);
+  });
   const app = express();
   const server = http.createServer(app);
   const port = Number(process.env.PORT || 3000);

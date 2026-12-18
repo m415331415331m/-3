@@ -246,6 +246,15 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
   }, [loadMerchantWorkspace]);
 
   useEffect(() => {
+    if (!errorMsg && !successMsg) return;
+    const timer = setTimeout(() => {
+      setErrorMsg('');
+      setSuccessMsg('');
+    }, 3500);
+    return () => clearTimeout(timer);
+  }, [errorMsg, successMsg]);
+
+  useEffect(() => {
     if (!user) return;
     const unsub = subscribeRealtimeEvents((eventName) => {
       if (eventName === 'order:created' && kdsSoundEnabled) {
@@ -343,17 +352,17 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#0D0E11] text-[#FAF9F7] flex items-center justify-center">
-        <p className="text-sm">{t('جاري تحميل بوابة التاجر...', 'Loading MAWASIL MERCHANT...')}</p>
+      <div className="min-h-screen bg-[#12151C] text-[#F8FAFC] flex items-center justify-center">
+        <p className="text-sm">{t('جاري تحميل بوابة التاجر — وِصَال...', 'Loading WESAL Merchant...')}</p>
       </div>
     );
   }
 
   if (!user) {
     return (
-      <div className="min-h-screen bg-[#0D0E11] text-[#FAF9F7] flex flex-col justify-between p-6">
+      <div className="min-h-screen bg-[#12151C] text-[#F8FAFC] flex flex-col justify-between p-6">
         <header className="max-w-5xl w-full mx-auto flex items-center justify-between">
-          <span className="text-xl font-bold text-[#D4AF37]">{t('مواصل للتجار', 'MAWASIL MERCHANT')}</span>
+          <span className="text-xl font-bold text-[#D4AF37]">{t('وِصَال للتجار | WESAL', 'WESAL MERCHANT')}</span>
           <div className="flex items-center gap-4 text-xs">
             <a href="/" className="text-stone-300 hover:text-white">
               {t('موقع العملاء', 'Customer Website')}
@@ -481,7 +490,7 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
           </div>
         </main>
 
-        <footer className="text-center text-xs text-stone-500">MAWASIL MERCHANT · Standalone Partner Portal</footer>
+        <footer className="text-center text-xs text-stone-400">وِصَال للتجار | WESAL MERCHANT — أُنشئ بواسطة شركة معمري تيك البرمجيات للمهندس محمود المعمري</footer>
       </div>
     );
   }
@@ -499,10 +508,10 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
 
   return (
     <div className="min-h-screen bg-[#F7F6F3] text-[#141519] flex flex-col lg:flex-row">
-      <aside className="lg:w-64 bg-[#0D0E11] text-[#FAF9F7] p-5 flex flex-col justify-between shrink-0 print:hidden">
+      <aside className="lg:w-64 bg-[#12151C] text-[#F8FAFC] p-5 flex flex-col justify-between shrink-0 print:hidden">
         <div className="space-y-6">
           <div>
-            <div className="text-lg font-bold text-[#D4AF37]">{t('مواصل للتجار', 'MAWASIL MERCHANT')}</div>
+            <div className="text-lg font-bold text-[#D4AF37]">{t('وِصَال للتجار | WESAL', 'WESAL MERCHANT')}</div>
             <div className="text-xs text-stone-400 mt-1">{user.fullName}</div>
           </div>
 
@@ -646,15 +655,41 @@ export function MerchantPortalApp({ initialTab = 'orders' }: { initialTab?: Merc
                       </div>
                     </div>
 
-                    <div className="text-xs text-stone-700 space-y-1 bg-stone-50 p-3 rounded-lg">
+                    <div className="text-xs text-stone-700 space-y-1.5 bg-stone-50 p-3 rounded-lg">
                       {(ord.items ?? []).map((it) => (
-                        <div key={it.id} className="flex justify-between">
+                        <div key={it.id} className="flex justify-between gap-2">
                           <span>
                             {it.quantity} × {isAr ? it.productNameAr : it.productNameEn}
+                            <span className="text-stone-500 ms-2">
+                              ({t('سعر القطعة:', 'Unit:')} {formatMoney(it.unitPrice, lang, ord.currencyCode || currency)})
+                            </span>
                           </span>
-                          <span className="font-mono tabular-nums">{formatMoney(it.lineTotal, lang, ord.currencyCode || currency)}</span>
+                          <span className="font-mono tabular-nums font-semibold">{formatMoney(it.lineTotal, lang, ord.currencyCode || currency)}</span>
                         </div>
                       ))}
+                      <div className="pt-2 mt-2 border-t border-stone-200 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-stone-600">
+                        <span>
+                          {t('السعر الأصلي:', 'Original:')}{' '}
+                          <strong className="font-mono text-[#12151C]">{formatMoney(ord.subtotal, lang, ord.currencyCode || currency)}</strong>
+                        </span>
+                        {Number(ord.discountAmount || 0) > 0 && (
+                          <span className="text-emerald-700">
+                            {t('الخصم:', 'Discount:')}{' '}
+                            <strong className="font-mono">
+                              -{formatMoney(ord.discountAmount, lang, ord.currencyCode || currency)}
+                              {Number(ord.subtotal) > 0 ? ` (${Math.round((Number(ord.discountAmount) / Number(ord.subtotal)) * 100)}%)` : ''}
+                            </strong>
+                          </span>
+                        )}
+                        <span>
+                          {t('التوصيل:', 'Delivery:')}{' '}
+                          <strong className="font-mono text-[#12151C]">{formatMoney(ord.deliveryFee, lang, ord.currencyCode || currency)}</strong>
+                        </span>
+                        <span>
+                          {t('السعر النهائي:', 'Final Total:')}{' '}
+                          <strong className="font-mono text-[#A67812]">{formatMoney(ord.totalAmount, lang, ord.currencyCode || currency)}</strong>
+                        </span>
+                      </div>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-3">

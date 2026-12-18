@@ -30,9 +30,9 @@ function DesktopRequiredNotice() {
   return (
     <div
       dir={isAr ? 'rtl' : 'ltr'}
-      className="min-h-screen bg-[#FAF9F7] dark:bg-[#101216] text-[#0D0E11] dark:text-[#F3F4F6] flex items-center justify-center p-6"
+      className="min-h-screen bg-[#FAF9F7] dark:bg-[#12151C] text-[#0D0E11] dark:text-[#F3F4F6] flex items-center justify-center p-6"
     >
-      <div className="max-w-lg w-full bg-white dark:bg-[#191C22] rounded-2xl border border-stone-200 dark:border-stone-800 p-8 space-y-5 text-center shadow-sm">
+      <div className="max-w-lg w-full bg-white dark:bg-[#1A1E28] rounded-2xl border border-stone-200 dark:border-[#323849] p-8 space-y-5 text-center shadow-sm">
         <div className="w-12 h-12 rounded-xl bg-[#0D0E11] text-[#D4AF37] flex items-center justify-center mx-auto">
           <Monitor className="w-6 h-6" />
         </div>
@@ -90,7 +90,7 @@ export default function App() {
     return (
       <Suspense
         fallback={
-          <div className="min-h-screen bg-[#FAF9F7] dark:bg-[#101216] flex items-center justify-center text-sm text-stone-500">
+          <div className="min-h-screen bg-[#FAF9F7] dark:bg-[#12151C] flex items-center justify-center text-sm text-stone-500 dark:text-stone-400">
             وِصَال | WESAL ...
           </div>
         }

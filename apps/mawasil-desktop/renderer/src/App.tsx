@@ -8,8 +8,11 @@ import { SysAdminWorkspace } from './components/SysAdminWorkspace';
 import { DesktopAuthUser, getDesktopTheme, Lang, SiteConfigDto, ThemeMode } from './types';
 
 const SESSION_KEY = 'wesal_desktop_session_v1';
+const USER_CACHE_KEY = 'wesal_desktop_user_cache_v1';
+const SITE_CFG_CACHE_KEY = 'wesal_desktop_site_config_v1';
 const THEME_KEY = 'wesal_desktop_theme';
 const LANG_KEY = 'wesal_lang';
+const LANG_CHOSEN_KEY = 'wesal_desktop_lang_chosen_v1';
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 
 function resolveDefaultServerUrl(): string {
@@ -56,9 +59,31 @@ export default function DesktopApp() {
       return null;
     }
   });
-  const [user, setUser] = useState<DesktopAuthUser | null>(null);
-  const [hydratingSession, setHydratingSession] = useState<boolean>(() => Boolean(token));
-  const [siteConfig, setSiteConfig] = useState<SiteConfigDto | null>(null);
+  const [user, setUser] = useState<DesktopAuthUser | null>(() => {
+    try {
+      if (!token) return null;
+      const raw = localStorage.getItem(USER_CACHE_KEY);
+      return raw ? (JSON.parse(raw) as DesktopAuthUser) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [hydratingSession, setHydratingSession] = useState<boolean>(false);
+  const [siteConfig, setSiteConfig] = useState<SiteConfigDto | null>(() => {
+    try {
+      const raw = localStorage.getItem(SITE_CFG_CACHE_KEY);
+      return raw ? (JSON.parse(raw) as SiteConfigDto) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [langPromptVisible, setLangPromptVisible] = useState<boolean>(() => {
+    try {
+      return !localStorage.getItem(LANG_CHOSEN_KEY);
+    } catch {
+      return false;
+    }
+  });
   const [adminViewMode, setAdminViewMode] = useState<'admin' | 'sysadmin'>('admin');
   const [wsConnected, setWsConnected] = useState(false);
   const [wsTick, setWsTick] = useState(0);
@@ -72,8 +97,10 @@ export default function DesktopApp() {
 
   const setLang = useCallback((next: Lang) => {
     setLangState(next);
+    setLangPromptVisible(false);
     try {
       localStorage.setItem(LANG_KEY, next);
+      localStorage.setItem(LANG_CHOSEN_KEY, '1');
     } catch {
       // ignore storage quota errors
     }
@@ -104,40 +131,58 @@ export default function DesktopApp() {
       .catch(() => {});
   }, [isAr, lang, theme.bg, theme.text]);
 
-  // Rehydrate persisted 30-day session automatically on launch
+  // Validate persisted 30-day session silently in background on launch (0ms blocking)
   useEffect(() => {
-    if (!token || user) {
+    if (!token) {
       setHydratingSession(false);
       return;
     }
     let cancelled = false;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
     fetch(`${serverUrl}/api/auth/session`, {
       headers: { Authorization: `Bearer ${token}` },
+      signal: ctrl.signal,
     })
-      .then((r) => r.json())
+      .then((r) => {
+        if (r.status === 401) {
+          return { authenticated: false, user: undefined };
+        }
+        return r.json();
+      })
       .then((data: { authenticated?: boolean; user?: DesktopAuthUser }) => {
         if (cancelled) return;
         if (data?.user) {
           setUser(data.user);
-        } else {
+          try {
+            localStorage.setItem(USER_CACHE_KEY, JSON.stringify(data.user));
+          } catch {
+            // ignore
+          }
+        } else if (data?.authenticated === false) {
           setToken(null);
+          setUser(null);
           try {
             localStorage.removeItem(SESSION_KEY);
+            localStorage.removeItem(USER_CACHE_KEY);
           } catch {
             // ignore
           }
         }
       })
       .catch(() => {
-        // keep token for transient network issues; user stays able to retry
+        // Keep cached session active for instant startup on slow networks
       })
       .finally(() => {
+        clearTimeout(timer);
         if (!cancelled) setHydratingSession(false);
       });
     return () => {
       cancelled = true;
+      clearTimeout(timer);
+      ctrl.abort();
     };
-  }, [serverUrl, token, user]);
+  }, [serverUrl, token]);
 
   const apiCall = useCallback(
     async <T,>(path: string, method = 'GET', body?: unknown): Promise<T> => {
@@ -163,7 +208,14 @@ export default function DesktopApp() {
   useEffect(() => {
     fetch(`${serverUrl}/api/public/site-config`)
       .then((r) => r.json())
-      .then((cfg) => setSiteConfig(cfg))
+      .then((cfg) => {
+        setSiteConfig(cfg);
+        try {
+          localStorage.setItem(SITE_CFG_CACHE_KEY, JSON.stringify(cfg));
+        } catch {
+          // ignore
+        }
+      })
       .catch(() => {});
   }, [serverUrl]);
 
@@ -212,10 +264,10 @@ export default function DesktopApp() {
     };
   }, [token, serverUrl, t]);
 
-  // Auto-dismiss transient status toast after 4.5s
+  // Auto-dismiss transient status toast after 3.5s
   useEffect(() => {
     if (!statusMsg) return;
-    const timer = setTimeout(() => setStatusMsg(''), 4500);
+    const timer = setTimeout(() => setStatusMsg(''), 3500);
     return () => clearTimeout(timer);
   }, [statusMsg]);
 
@@ -225,6 +277,7 @@ export default function DesktopApp() {
     }
     try {
       localStorage.removeItem(SESSION_KEY);
+      localStorage.removeItem(USER_CACHE_KEY);
     } catch {
       // ignore
     }
@@ -388,6 +441,41 @@ export default function DesktopApp() {
         </div>
       </header>
 
+      {langPromptVisible && (
+        <div
+          style={{
+            padding: '8px 24px',
+            background: theme.surfaceAlt,
+            borderBottom: `1px solid ${theme.border}`,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            fontSize: 12,
+          }}
+        >
+          <span style={{ color: theme.text }}>
+            {t('اختر لغة الواجهة المفضلة لبرنامج وِصَال (تُحفظ تلقائياً):', 'Select your preferred WESAL Desktop interface language:')}
+          </span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              onClick={() => setLang('ar')}
+              style={{ padding: '4px 12px', borderRadius: 6, border: `1px solid ${theme.border}`, background: isAr ? theme.accent : theme.surface, color: isAr ? theme.accentText : theme.text, fontWeight: 700, cursor: 'pointer', fontSize: 12 }}
+            >
+              العربية
+            </button>
+            <button
+              type="button"
+              onClick={() => setLang('en')}
+              style={{ padding: '4px 12px', borderRadius: 6, border: `1px solid ${theme.border}`, background: !isAr ? theme.accent : theme.surface, color: !isAr ? theme.accentText : theme.text, fontWeight: 700, cursor: 'pointer', fontSize: 12 }}
+            >
+              English
+            </button>
+          </div>
+        </div>
+      )}
+
       {(error || statusMsg) && (
         <div
           style={{
@@ -414,7 +502,7 @@ export default function DesktopApp() {
         </div>
       )}
 
-      {hydratingSession ? (
+      {hydratingSession && !user ? (
         <main style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 14, color: theme.textMuted }}>
           {t('جاري استعادة جلسة وِصَال...', 'Restoring WESAL session...')}
         </main>
@@ -430,6 +518,7 @@ export default function DesktopApp() {
             setUser(usr);
             try {
               localStorage.setItem(SESSION_KEY, JSON.stringify({ token: tok, savedAt: Date.now() }));
+              localStorage.setItem(USER_CACHE_KEY, JSON.stringify(usr));
             } catch {
               // ignore
             }
@@ -441,7 +530,14 @@ export default function DesktopApp() {
           lang={lang}
           theme={theme}
           user={user}
-          onUserUpdated={setUser}
+          onUserUpdated={(nextUsr) => {
+            setUser(nextUsr);
+            try {
+              localStorage.setItem(USER_CACHE_KEY, JSON.stringify(nextUsr));
+            } catch {
+              // ignore
+            }
+          }}
           siteConfig={siteConfig}
           apiCall={apiCall}
           serverUrl={serverUrl}

@@ -20,9 +20,11 @@ import {
   apiRequest,
   flushDriverQueue,
   flushGpsQueue,
+  getCachedJson,
   patchSensitiveProfile,
   queueDriverMutation,
   queueGpsPoint,
+  setCachedJson,
   setCachedUser,
   verifySensitiveAction,
 } from '../api/client';
@@ -83,7 +85,7 @@ export function DriverWorkspace({
   const scrollBottomPad = { paddingBottom: Math.max(insets.bottom, 16) + 28 };
 
   const [tab, setTab] = useState<DriverTab>('radar');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [errBanner, setErrBanner] = useState('');
   const [okBanner, setOkBanner] = useState('');
@@ -136,14 +138,28 @@ export function DriverWorkspace({
         checkBiometricAvailability().catch(() => null),
       ]);
       onDriverUpdated(prof.driver);
-      setActiveOrders(prof.activeOrders ?? []);
-      setHistoryOrders(prof.historyOrders ?? []);
-      setOffers(offRes.offers ?? []);
+      const nextActive = prof.activeOrders ?? [];
+      const nextHistory = prof.historyOrders ?? [];
+      const nextOffers = offRes.offers ?? [];
+      const nextWalletTxs = walRes.transactions ?? [];
+      const nextTickets = tktRes.tickets ?? [];
+      setActiveOrders(nextActive);
+      setHistoryOrders(nextHistory);
+      setOffers(nextOffers);
       setEarnings(earnRes);
       setWallet(walRes.wallet);
-      setWalletTxs(walRes.transactions ?? []);
-      setTickets(tktRes.tickets ?? []);
+      setWalletTxs(nextWalletTxs);
+      setTickets(nextTickets);
       setBioAvail(bio);
+      void setCachedJson('wesal_driver_cockpit_cache_v1', {
+        activeOrders: nextActive,
+        historyOrders: nextHistory,
+        offers: nextOffers,
+        earnings: earnRes,
+        wallet: walRes.wallet,
+        walletTxs: nextWalletTxs,
+        tickets: nextTickets,
+      });
       await flushGpsQueue();
       await flushDriverQueue();
     } catch (e) {
@@ -155,8 +171,35 @@ export function DriverWorkspace({
   }, [onDriverUpdated]);
 
   useEffect(() => {
+    void getCachedJson<{
+      activeOrders?: DriverOrderRecord[];
+      historyOrders?: DriverOrderRecord[];
+      offers?: DriverDispatchOffer[];
+      earnings?: DriverEarningsSummary | null;
+      wallet?: WalletRecord | null;
+      walletTxs?: WalletTransaction[];
+      tickets?: SupportTicket[];
+    }>('wesal_driver_cockpit_cache_v1').then((cached) => {
+      if (!cached) return;
+      if (cached.activeOrders) setActiveOrders(cached.activeOrders);
+      if (cached.historyOrders) setHistoryOrders(cached.historyOrders);
+      if (cached.offers) setOffers(cached.offers);
+      if (cached.earnings) setEarnings(cached.earnings);
+      if (cached.wallet) setWallet(cached.wallet);
+      if (cached.walletTxs) setWalletTxs(cached.walletTxs);
+      if (cached.tickets) setTickets(cached.tickets);
+    });
     loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (!errBanner && !okBanner) return;
+    const timer = setTimeout(() => {
+      setErrBanner('');
+      setOkBanner('');
+    }, 3500);
+    return () => clearTimeout(timer);
+  }, [errBanner, okBanner]);
 
   // Live Radar polling every 8 seconds when online or managing an active delivery
   useEffect(() => {
@@ -528,12 +571,7 @@ export function DriverWorkspace({
       ) : null}
 
       <View style={[styles.body, { backgroundColor: theme.bg }]}>
-        {loading ? (
-          <View style={styles.center}>
-            <ActivityIndicator size="large" color={COLORS.gold} />
-            <Text style={styles.sub}>{t('جاري تهيئة رادار المندوب...', 'Loading Driver Cockpit...')}</Text>
-          </View>
-        ) : tab === 'radar' ? (
+        {tab === 'radar' ? (
           <ScrollView
             style={styles.scroll}
             contentContainerStyle={[styles.scrollPad, scrollBottomPad]}

@@ -19,10 +19,12 @@ import * as Location from 'expo-location';
 import {
   apiRequest,
   flushCustomerQueue,
+  getCachedJson,
   getQueuedMutationsCount,
   getStoredCart,
   patchSensitiveProfile,
   queueCustomerMutation,
+  setCachedJson,
   setCachedUser,
   setStoredCart,
   verifySensitiveAction,
@@ -101,7 +103,7 @@ export function CustomerWorkspace({
   const theme = getCustomerTheme(themeMode);
 
   const [tab, setTab] = useState<TabKey>('home');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [bannerError, setBannerError] = useState('');
   const [bannerSuccess, setBannerSuccess] = useState('');
@@ -204,10 +206,20 @@ export function CustomerWorkspace({
       apiRequest<{ stores: StoreItem[] }>(`/api/public/stores?${params.toString()}`),
       apiRequest<{ coupons: CouponOffer[]; promotions: PromoBanner[] }>('/api/public/offers'),
     ]);
-    setZones(zRes.zones ?? []);
-    setStores(sRes.stores ?? []);
-    setCoupons(oRes.coupons ?? []);
-    setPromos(oRes.promotions ?? []);
+    const nextZones = zRes.zones ?? [];
+    const nextStores = sRes.stores ?? [];
+    const nextCoupons = oRes.coupons ?? [];
+    const nextPromos = oRes.promotions ?? [];
+    setZones(nextZones);
+    setStores(nextStores);
+    setCoupons(nextCoupons);
+    setPromos(nextPromos);
+
+    if (!searchQ.trim() && activeType === 'all' && !selectedZoneId) {
+      void setCachedJson('wesal_customer_zones_v1', nextZones);
+      void setCachedJson('wesal_customer_stores_v1', nextStores);
+      void setCachedJson('wesal_customer_offers_v1', { coupons: nextCoupons, promotions: nextPromos });
+    }
   }, [searchQ, activeType, selectedZoneId]);
 
   const loadCustomerData = useCallback(async () => {
@@ -264,6 +276,18 @@ export function CustomerWorkspace({
   }, [loadPublicCatalog, loadCustomerData, t]);
 
   useEffect(() => {
+    void Promise.all([
+      getCachedJson<DeliveryZone[]>('wesal_customer_zones_v1'),
+      getCachedJson<StoreItem[]>('wesal_customer_stores_v1'),
+      getCachedJson<{ coupons: CouponOffer[]; promotions: PromoBanner[] }>('wesal_customer_offers_v1'),
+    ]).then(([cz, cs, co]) => {
+      if (Array.isArray(cz) && cz.length > 0) setZones((prev) => (prev.length === 0 ? cz : prev));
+      if (Array.isArray(cs) && cs.length > 0) setStores((prev) => (prev.length === 0 ? cs : prev));
+      if (co) {
+        if (Array.isArray(co.coupons) && co.coupons.length > 0) setCoupons((prev) => (prev.length === 0 ? co.coupons : prev));
+        if (Array.isArray(co.promotions) && co.promotions.length > 0) setPromos((prev) => (prev.length === 0 ? co.promotions : prev));
+      }
+    });
     getStoredCart<CartLine>()
       .then((saved) => {
         if (saved.length > 0) setCart(saved);
@@ -283,7 +307,7 @@ export function CustomerWorkspace({
     const timer = setTimeout(() => {
       setBannerError('');
       setBannerSuccess('');
-    }, 5500);
+    }, 3500);
     return () => clearTimeout(timer);
   }, [bannerError, bannerSuccess, toastAnim]);
 
@@ -836,12 +860,7 @@ export function CustomerWorkspace({
 
       {/* Main Content */}
       <View style={[styles.body, { backgroundColor: theme.bg }]}>
-        {loading ? (
-          <View style={styles.centerBox}>
-            <ActivityIndicator size="large" color={COLORS.gold} />
-            <Text style={styles.mutedText}>{t('جاري تحميل المطاعم والمتاجر...', 'Loading stores and menus...')}</Text>
-          </View>
-        ) : selectedStoreSlug && storeDetail ? (
+        {selectedStoreSlug && storeDetail ? (
           /* STORE MENU DETAIL OVERLAY */
           <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollPad}>
             <Pressable onPress={() => { setSelectedStoreSlug(null); setStoreDetail(null); }} style={styles.backBtn}>

@@ -84,7 +84,7 @@ export function BiometricGuardModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="max-w-md w-full bg-white dark:bg-[#191C22] border border-stone-200 dark:border-stone-800 rounded-2xl p-6 space-y-4 shadow-xl">
+      <div className="max-w-md w-full bg-white dark:bg-[#1A1E28] border border-stone-200 dark:border-[#323849] rounded-2xl p-6 space-y-4 shadow-xl">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-5 h-5 text-[#C59B27]" />
@@ -132,7 +132,7 @@ export function BiometricGuardModal({
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="••••••••"
-            className="w-full px-3.5 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#101216] text-sm"
+            className="w-full px-3.5 py-2.5 rounded-lg border border-stone-300 dark:border-[#323849] bg-white dark:bg-[#12151C] text-[#0D0E11] dark:text-white text-sm"
           />
           <div className="flex gap-2 justify-end pt-1">
             <button

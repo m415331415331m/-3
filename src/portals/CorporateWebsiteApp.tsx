@@ -199,7 +199,7 @@ export function CorporateWebsiteApp() {
   ];
 
   return (
-    <div className="min-h-screen bg-[#FAF9F7] dark:bg-[#101216] text-[#141519] dark:text-[#F3F4F6] flex flex-col overflow-x-hidden transition-colors duration-200">
+    <div className="min-h-screen bg-[#FAF9F7] dark:bg-[#12151C] text-[#141519] dark:text-[#F3F4F6] flex flex-col overflow-x-hidden transition-colors duration-200">
       {/* Corporate Header */}
       <header className="sticky top-0 z-30 bg-[#0D0E11]/95 backdrop-blur text-[#FAF9F7] border-b border-stone-800">
         <div className="max-w-7xl mx-auto px-3 sm:px-8 h-16 flex items-center justify-between gap-2 sm:gap-5">
@@ -277,7 +277,7 @@ export function CorporateWebsiteApp() {
             if (e.target === e.currentTarget) setDrawerOpen(false);
           }}
         >
-          <aside className="w-72 max-w-[85vw] h-full bg-white dark:bg-[#191C22] border-e border-stone-200 dark:border-stone-800 p-5 flex flex-col justify-between overflow-y-auto">
+          <aside className="w-72 max-w-[85vw] h-full bg-white dark:bg-[#1A1E28] border-e border-stone-200 dark:border-[#323849] p-5 flex flex-col justify-between overflow-y-auto">
             <div className="space-y-5">
               <div className="flex items-center justify-between border-b border-stone-200 dark:border-stone-800 pb-3">
                 <span className="font-bold text-base text-[#0D0E11] dark:text-white">{t('وِصَال | WESAL', 'WESAL')}</span>
@@ -425,7 +425,7 @@ export function CorporateWebsiteApp() {
                     cta: t('مركز المساعدة', 'Help Center'),
                   },
                 ].map((card) => (
-                  <div key={card.title} className="p-6 bg-white dark:bg-[#191C22] rounded-xl border border-stone-200 dark:border-stone-800 flex flex-col justify-between space-y-4">
+                  <div key={card.title} className="p-6 bg-white dark:bg-[#1A1E28] rounded-xl border border-stone-200 dark:border-stone-800 flex flex-col justify-between space-y-4">
                     <div className="space-y-3">
                       <card.icon className="w-6 h-6 text-[#C59B27]" />
                       <h3 className="text-lg font-bold text-[#0D0E11] dark:text-white">{card.title}</h3>
@@ -440,7 +440,7 @@ export function CorporateWebsiteApp() {
             </section>
 
             {/* Active Delivery Zones from Database */}
-            <section className="p-8 bg-white dark:bg-[#191C22] rounded-2xl border border-stone-200 dark:border-stone-800 space-y-6">
+            <section className="p-8 bg-white dark:bg-[#1A1E28] rounded-2xl border border-stone-200 dark:border-stone-800 space-y-6">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
                   <h2 className="text-xl font-bold text-[#0D0E11] dark:text-white">{t('نطاقات التغطية المفعّلة', 'Active Service Coverage Zones')}</h2>
@@ -457,7 +457,7 @@ export function CorporateWebsiteApp() {
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                   {zones.map((z) => (
-                    <div key={z.id} className="p-4 rounded-xl bg-stone-50 dark:bg-[#12151B] border border-stone-200 dark:border-stone-800 flex items-center justify-between">
+                    <div key={z.id} className="p-4 rounded-xl bg-stone-50 dark:bg-[#232836] border border-stone-200 dark:border-stone-800 flex items-center justify-between">
                       <div>
                         <div className="font-bold text-sm text-[#0D0E11] dark:text-white">{isAr ? z.nameAr : z.nameEn}</div>
                         <div className="text-xs text-stone-500 dark:text-stone-400">{z.city} · {z.country}</div>
@@ -479,7 +479,7 @@ export function CorporateWebsiteApp() {
         {/* ABOUT & VISION */}
         {(route === 'about' || route === 'vision') && (
           <section className="space-y-8">
-            <div className="p-8 sm:p-10 bg-white dark:bg-[#191C22] rounded-2xl border border-stone-200 dark:border-stone-800 space-y-5">
+            <div className="p-8 sm:p-10 bg-white dark:bg-[#1A1E28] rounded-2xl border border-stone-200 dark:border-stone-800 space-y-5">
               <h1 className="text-3xl font-bold text-[#0D0E11] dark:text-white">
                 {route === 'about' ? t('عن منظومة وِصَال | WESAL', 'About WESAL') : t('رؤيتنا ورسالتنا التشغيلية', 'Our Vision & Operational Mission')}
               </h1>
@@ -490,17 +490,17 @@ export function CorporateWebsiteApp() {
                 )}
               </p>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-4">
-                <div className="p-5 rounded-xl bg-stone-50 dark:bg-[#12151B] border border-stone-200 dark:border-stone-800 space-y-2">
+                <div className="p-5 rounded-xl bg-stone-50 dark:bg-[#232836] border border-stone-200 dark:border-stone-800 space-y-2">
                   <CheckCircle2 className="w-5 h-5 text-[#C59B27]" />
                   <h3 className="font-bold text-sm">{t('بيانات حقيقية 100%', 'Zero Simulated Data')}</h3>
                   <p className="text-xs text-stone-600 dark:text-stone-400">{t('كل متجر ومنتج وطلب وموقع مندوب مخزن وموثق في قاعدة البيانات المركزية.', 'Every store, product, order, and driver coordinate is stored and verified in real time.')}</p>
                 </div>
-                <div className="p-5 rounded-xl bg-stone-50 dark:bg-[#12151B] border border-stone-200 dark:border-stone-800 space-y-2">
+                <div className="p-5 rounded-xl bg-stone-50 dark:bg-[#232836] border border-stone-200 dark:border-stone-800 space-y-2">
                   <ShieldCheck className="w-5 h-5 text-[#C59B27]" />
                   <h3 className="font-bold text-sm">{t('أمان متعدد الطبقات', 'Multi-Layer Security')}</h3>
                   <p className="text-xs text-stone-600 dark:text-stone-400">{t('عزل قنوات WebSocket، جلسات قابلة للإلغاء، وحماية البصمة للتعديلات الحساسة.', 'Isolated WebSocket rooms, revocable sessions, and biometric step-up verification for sensitive edits.')}</p>
                 </div>
-                <div className="p-5 rounded-xl bg-stone-50 dark:bg-[#12151B] border border-stone-200 dark:border-stone-800 space-y-2">
+                <div className="p-5 rounded-xl bg-stone-50 dark:bg-[#232836] border border-stone-200 dark:border-stone-800 space-y-2">
                   <Globe2 className="w-5 h-5 text-[#C59B27]" />
                   <h3 className="font-bold text-sm">{t('توطين مرن للسوق', 'Configurable Regional Stack')}</h3>
                   <p className="text-xs text-stone-600 dark:text-stone-400">{t(`عملة افتراضية (${activeCurrency}) ومدن ونطاقات قابلة للتعديل والتوسع.`, `Default currency (${activeCurrency}) and dynamic city/zone policies managed from the Admin Console.`)}</p>
@@ -522,7 +522,7 @@ export function CorporateWebsiteApp() {
                 { arTitle: 'الصيدليات والرعاية', enTitle: 'Pharmacies & Wellness', arDesc: 'عرض المكونات والتحذيرات الدوائية والحساسية بوضوح، مع توثيق التسليم برمز OTP للمستلم.', enDesc: 'Clear ingredient and allergen notes with OTP-verified handover at doorstep.' },
                 { arTitle: 'التجارة المحلية وأسطول التوصيل', enTitle: 'Local Retail & Managed Fleet', arDesc: 'ربط المتاجر متعددة الفروع بأسطول مندوبين معتمدين عبر إسناد تلقائي وتسويات مالية قابلة للتصدير CSV.', enDesc: 'Multi-branch store operations paired with automated dispatch and exportable CSV financial ledgers.' },
               ].map((svc) => (
-                <div key={svc.enTitle} className="p-6 bg-white dark:bg-[#191C22] rounded-xl border border-stone-200 dark:border-stone-800 space-y-2">
+                <div key={svc.enTitle} className="p-6 bg-white dark:bg-[#1A1E28] rounded-xl border border-stone-200 dark:border-stone-800 space-y-2">
                   <h2 className="text-lg font-bold text-[#0D0E11] dark:text-white">{isAr ? svc.arTitle : svc.enTitle}</h2>
                   <p className="text-sm text-stone-600 dark:text-stone-300 leading-relaxed">{isAr ? svc.arDesc : svc.enDesc}</p>
                 </div>
@@ -542,7 +542,7 @@ export function CorporateWebsiteApp() {
                 { step: '03', ar: 'إسناد المندوب وإثبات الاستلام GPS', en: 'Driver Dispatch & Pickup Proof', descAr: 'يُرسل عرض توصيل لمندوب معتمد، ويوثق استلام الطلب وموقعه الفعلي عبر GPS.', descEn: 'Timed dispatch offer targets verified drivers; driver captures pickup proof and streams live GPS.' },
                 { step: '04', ar: 'التحقق بالرمز والتسوية المالية', en: 'OTP Handover & Ledger Settlement', descAr: 'يدخل المندوب رمز OTP عند الباب ويُضاف الصافي للتاجر وأرباح التوصيل للمندوب فوراً.', descEn: 'Driver verifies handover OTP and optionally uploads proof photo; ledgers credit immediately.' },
               ].map((s) => (
-                <div key={s.step} className="p-6 bg-white dark:bg-[#191C22] rounded-xl border border-stone-200 dark:border-stone-800 space-y-3">
+                <div key={s.step} className="p-6 bg-white dark:bg-[#1A1E28] rounded-xl border border-stone-200 dark:border-stone-800 space-y-3">
                   <span className="font-mono text-xl font-bold text-[#C59B27]">{s.step}</span>
                   <h2 className="font-bold text-base text-[#0D0E11] dark:text-white">{isAr ? s.ar : s.en}</h2>
                   <p className="text-xs text-stone-600 dark:text-stone-300 leading-relaxed">{isAr ? s.descAr : s.descEn}</p>
@@ -556,7 +556,7 @@ export function CorporateWebsiteApp() {
         {(route === 'partner' || route === 'drive' || route === 'careers' || route === 'help-center') && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
             <div className="lg:col-span-7 space-y-6">
-              <div className="p-8 bg-white dark:bg-[#191C22] rounded-2xl border border-stone-200 dark:border-stone-800 space-y-4">
+              <div className="p-8 bg-white dark:bg-[#1A1E28] rounded-2xl border border-stone-200 dark:border-stone-800 space-y-4">
                 <div className="inline-flex items-center gap-2 text-xs font-bold text-[#C59B27]">
                   {route === 'partner' && <Store className="w-4 h-4" />}
                   {route === 'drive' && <Truck className="w-4 h-4" />}
@@ -627,7 +627,7 @@ export function CorporateWebsiteApp() {
                         aEn: 'The customer sees a 4-digit handover code on order tracking that the driver enters upon delivery.',
                       },
                     ].map((faq) => (
-                      <div key={faq.qEn} className="p-4 rounded-xl bg-stone-50 dark:bg-[#12151B] border border-stone-200 dark:border-stone-800 space-y-1">
+                      <div key={faq.qEn} className="p-4 rounded-xl bg-stone-50 dark:bg-[#232836] border border-stone-200 dark:border-stone-800 space-y-1">
                         <div className="font-bold text-sm text-[#0D0E11] dark:text-white">{isAr ? faq.qAr : faq.qEn}</div>
                         <p className="text-xs text-stone-600 dark:text-stone-300 leading-relaxed">{isAr ? faq.aAr : faq.aEn}</p>
                       </div>
@@ -639,7 +639,7 @@ export function CorporateWebsiteApp() {
               <SupportTeamCard isAr={isAr} />
 
               {/* Official Contact Metadata Card */}
-              <div className="p-6 bg-white dark:bg-[#191C22] rounded-2xl border border-stone-200 dark:border-stone-800 space-y-3">
+              <div className="p-6 bg-white dark:bg-[#1A1E28] rounded-2xl border border-stone-200 dark:border-stone-800 space-y-3">
                 <h2 className="text-base font-bold text-[#0D0E11] dark:text-white">{t('بيانات التواصل المؤسسي المعتمدة', 'Configured Corporate Contact Details')}</h2>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-stone-700 dark:text-stone-300">
                   {(company.officialEmail || company.supportEmail) && (
@@ -672,7 +672,7 @@ export function CorporateWebsiteApp() {
             {/* Real Ticket / Inquiry Form */}
             <form
               onSubmit={(e) => handleInquirySubmit(e, route.toUpperCase())}
-              className="lg:col-span-5 p-6 bg-white dark:bg-[#191C22] rounded-2xl border border-stone-200 dark:border-stone-800 space-y-4"
+              className="lg:col-span-5 p-6 bg-white dark:bg-[#1A1E28] rounded-2xl border border-stone-200 dark:border-stone-800 space-y-4"
             >
               <h2 className="text-lg font-bold text-[#0D0E11] dark:text-white">
                 {route === 'partner' && t('نموذج طلب شراكة تجارية', 'Merchant Partnership Inquiry')}
@@ -693,7 +693,7 @@ export function CorporateWebsiteApp() {
                 value={inquiryForm.contactName}
                 onChange={(e) => setInquiryForm({ ...inquiryForm, contactName: e.target.value })}
                 placeholder={t('الاسم الكامل / اسم المنشأة', 'Full Name / Business Name')}
-                className="w-full px-3.5 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#101216] text-sm"
+                className="w-full px-3.5 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#12151C] text-sm"
               />
               <input
                 type="email"
@@ -701,14 +701,14 @@ export function CorporateWebsiteApp() {
                 value={inquiryForm.contactEmail}
                 onChange={(e) => setInquiryForm({ ...inquiryForm, contactEmail: e.target.value })}
                 placeholder={t('البريد الإلكتروني للتواصل', 'Contact Email')}
-                className="w-full px-3.5 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#101216] text-sm"
+                className="w-full px-3.5 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#12151C] text-sm"
               />
               <input
                 required
                 value={inquiryForm.subject}
                 onChange={(e) => setInquiryForm({ ...inquiryForm, subject: e.target.value })}
                 placeholder={t('عنوان الطلب أو الموضوع', 'Subject')}
-                className="w-full px-3.5 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#101216] text-sm"
+                className="w-full px-3.5 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#12151C] text-sm"
               />
               <textarea
                 required
@@ -716,7 +716,7 @@ export function CorporateWebsiteApp() {
                 value={inquiryForm.message}
                 onChange={(e) => setInquiryForm({ ...inquiryForm, message: e.target.value })}
                 placeholder={t('اكتب تفاصيل الطلب أو الخبرة أو المدينة...', 'Write your inquiry details, city, or experience...')}
-                className="w-full px-3.5 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#101216] text-sm"
+                className="w-full px-3.5 py-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#12151C] text-sm"
               />
               <button
                 type="submit"

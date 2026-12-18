@@ -60,11 +60,31 @@ export function MerchantWorkspace({
   const t = useCallback((ar: string, en: string) => (isAr ? ar : en), [isAr]);
   const currency = siteConfig?.deliveryDefaults.currencyCode || 'YER';
 
-  const [tab, setTab] = useState<MerchantTab>('orders');
-  const [selectedStoreId, setSelectedStoreId] = useState<number | null>(null);
+  const MERCHANT_PREFS_KEY = 'wesal_desktop_merchant_prefs_v1';
+  const savedMerchantPrefs = (() => {
+    try {
+      const raw = localStorage.getItem(MERCHANT_PREFS_KEY);
+      return raw ? (JSON.parse(raw) as { tab?: MerchantTab; selectedStoreId?: number | null }) : {};
+    } catch {
+      return {};
+    }
+  })();
+
+  const [tab, setTab] = useState<MerchantTab>(savedMerchantPrefs.tab || 'orders');
+  const [selectedStoreId, setSelectedStoreId] = useState<number | null>(
+    typeof savedMerchantPrefs.selectedStoreId === 'number' ? savedMerchantPrefs.selectedStoreId : null,
+  );
   const [branches, setBranches] = useState<Array<{ id: number; nameAr: string; nameEn: string; city: string; isOpen: boolean }>>([]);
   const [storeInfo, setStoreInfo] = useState<Record<string, any> | null>(null);
   const [merchantInfo, setMerchantInfo] = useState<{ id: number; verificationStatus: string } | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(MERCHANT_PREFS_KEY, JSON.stringify({ tab, selectedStoreId }));
+    } catch {
+      // ignore
+    }
+  }, [tab, selectedStoreId]);
 
   const [orders, setOrders] = useState<Array<Record<string, any>>>([]);
   const [kdsOrders, setKdsOrders] = useState<Array<Record<string, any>>>([]);
@@ -451,67 +471,109 @@ export function MerchantWorkspace({
             {orders.length === 0 ? (
               <div style={cardStyle}>{t('لا توجد طلبات واردة لهذا الفرع حالياً.', 'No orders for this branch yet.')}</div>
             ) : (
-              orders.map((ord) => (
-                <div key={ord.id} style={cardStyle}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                    <div>
-                      <strong style={{ fontSize: 15, color: theme.gold }}>{ord.orderNumber}</strong> · {ord.status} · {ord.paymentMethod}
+              orders.map((ord) => {
+                const ordCurr = ord.currencyCode || currency;
+                const subtotalNum = Number(ord.subtotal ?? ord.totalAmount ?? 0);
+                const discountNum = Number(ord.discountAmount ?? 0);
+                const deliveryNum = Number(ord.deliveryFee ?? 0);
+                const discountPct = subtotalNum > 0 && discountNum > 0 ? Math.round((discountNum / subtotalNum) * 100) : 0;
+                const items: Array<Record<string, any>> = Array.isArray(ord.items) ? ord.items : [];
+                return (
+                  <div key={ord.id} style={cardStyle}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                      <div>
+                        <strong style={{ fontSize: 15, color: theme.gold }}>{ord.orderNumber}</strong> · {ord.status} · {ord.paymentMethod}
+                      </div>
+                      <div style={{ fontWeight: 800, color: theme.gold }}>{formatMoneyDesktop(ord.totalAmount, lang, ordCurr)}</div>
                     </div>
-                    <div style={{ fontWeight: 700 }}>{formatMoneyDesktop(ord.totalAmount, lang, ord.currencyCode || currency)}</div>
-                  </div>
-                  <div style={{ fontSize: 12, color: theme.textMuted, marginBottom: 10 }}>
-                    {ord.deliveryAddressText}
-                  </div>
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                    {ord.status === 'PENDING' && (
-                      <>
-                        <input
-                          value={prepMinMap[ord.id] ?? String(storeForm.prepTimeMins)}
-                          onChange={(e) => setPrepMinMap({ ...prepMinMap, [ord.id]: e.target.value })}
-                          style={{ ...inputStyle, width: 70 }}
-                          title={t('مدة التحضير بالدقائق', 'Prep mins')}
-                        />
-                        <button type="button" onClick={() => handleOrderAction(ord.id, 'accept')} style={{ padding: '7px 14px', background: '#15803D', color: '#fff', border: 'none', borderRadius: 6, fontWeight: 700, cursor: 'pointer', fontSize: 12 }}>
-                          {t('قبول وتأكيد التحضير', 'Accept Order')}
+                    <div style={{ fontSize: 12, color: theme.textMuted, marginBottom: 10 }}>
+                      {ord.deliveryAddressText}
+                    </div>
+
+                    {items.length > 0 && (
+                      <div style={{ background: theme.surfaceAlt, border: `1px solid ${theme.border}`, borderRadius: 8, padding: 10, marginBottom: 10, display: 'grid', gap: 6, fontSize: 12 }}>
+                        {items.map((it, idx) => (
+                          <div key={it.id ?? idx} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                            <span>
+                              <strong>{it.quantity} ×</strong> {isAr ? it.productNameAr : it.productNameEn}
+                              <span style={{ color: theme.textMuted, marginInlineStart: 8 }}>
+                                ({t('سعر القطعة:', 'Unit:')} {formatMoneyDesktop(it.unitPrice, lang, ordCurr)})
+                              </span>
+                            </span>
+                            <span style={{ fontWeight: 700 }}>{formatMoneyDesktop(it.lineTotal, lang, ordCurr)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, padding: '8px 10px', borderRadius: 8, background: theme.surfaceAlt, fontSize: 11, color: theme.textMuted, marginBottom: 10 }}>
+                      <span>
+                        {t('السعر الأصلي:', 'Original Subtotal:')} <strong style={{ color: theme.text }}>{formatMoneyDesktop(subtotalNum, lang, ordCurr)}</strong>
+                      </span>
+                      {discountNum > 0 && (
+                        <span style={{ color: '#10B981' }}>
+                          {t('الخصم:', 'Discount:')} <strong>-{formatMoneyDesktop(discountNum, lang, ordCurr)}{discountPct > 0 ? ` (${discountPct}%)` : ''}</strong>
+                        </span>
+                      )}
+                      <span>
+                        {t('التوصيل:', 'Delivery:')} <strong style={{ color: theme.text }}>{formatMoneyDesktop(deliveryNum, lang, ordCurr)}</strong>
+                      </span>
+                      <span>
+                        {t('السعر النهائي:', 'Final Total:')} <strong style={{ color: theme.gold }}>{formatMoneyDesktop(ord.totalAmount, lang, ordCurr)}</strong>
+                      </span>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                      {ord.status === 'PENDING' && (
+                        <>
+                          <input
+                            value={prepMinMap[ord.id] ?? String(storeForm.prepTimeMins)}
+                            onChange={(e) => setPrepMinMap({ ...prepMinMap, [ord.id]: e.target.value })}
+                            style={{ ...inputStyle, width: 70 }}
+                            title={t('مدة التحضير بالدقائق', 'Prep mins')}
+                          />
+                          <button type="button" onClick={() => handleOrderAction(ord.id, 'accept')} style={{ padding: '7px 14px', background: '#15803D', color: '#fff', border: 'none', borderRadius: 6, fontWeight: 700, cursor: 'pointer', fontSize: 12 }}>
+                            {t('قبول وتأكيد التحضير', 'Accept Order')}
+                          </button>
+                          <button type="button" onClick={() => handleOrderAction(ord.id, 'reject')} style={{ padding: '7px 14px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
+                            {t('رفض الطلب', 'Reject')}
+                          </button>
+                        </>
+                      )}
+                      {ord.status === 'ACCEPTED' && (
+                        <button type="button" onClick={() => handleOrderAction(ord.id, 'preparing')} style={{ padding: '7px 14px', background: theme.accent, color: theme.accentText, border: 'none', borderRadius: 6, fontWeight: 700, cursor: 'pointer', fontSize: 12 }}>
+                          {t('بدء التحضير في المطبخ', 'Start Preparing')}
                         </button>
-                        <button type="button" onClick={() => handleOrderAction(ord.id, 'reject')} style={{ padding: '7px 14px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>
-                          {t('رفض الطلب', 'Reject')}
+                      )}
+                      {(ord.status === 'PREPARING' || ord.status === 'ACCEPTED') && (
+                        <button type="button" onClick={() => handleOrderAction(ord.id, 'ready')} style={{ padding: '7px 14px', background: '#1D4ED8', color: '#fff', border: 'none', borderRadius: 6, fontWeight: 700, cursor: 'pointer', fontSize: 12 }}>
+                          {t('جاهز للتسليم وإسناد المندوب', 'Mark Ready & Dispatch')}
                         </button>
-                      </>
-                    )}
-                    {ord.status === 'ACCEPTED' && (
-                      <button type="button" onClick={() => handleOrderAction(ord.id, 'preparing')} style={{ padding: '7px 14px', background: theme.accent, color: theme.accentText, border: 'none', borderRadius: 6, fontWeight: 700, cursor: 'pointer', fontSize: 12 }}>
-                        {t('بدء التحضير في المطبخ', 'Start Preparing')}
+                      )}
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setChatOrder(ord);
+                          const res = await apiCall<{ messages: typeof chatMessages }>(`/api/orders/${ord.id}/messages`);
+                          setChatMessages(res.messages ?? []);
+                        }}
+                        style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '7px 12px', background: theme.surfaceAlt, color: theme.text, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 12 }}
+                      >
+                        <MessageSquare size={13} />
+                        <span>{t('محادثة', 'Chat')}</span>
                       </button>
-                    )}
-                    {(ord.status === 'PREPARING' || ord.status === 'ACCEPTED') && (
-                      <button type="button" onClick={() => handleOrderAction(ord.id, 'ready')} style={{ padding: '7px 14px', background: '#1D4ED8', color: '#fff', border: 'none', borderRadius: 6, fontWeight: 700, cursor: 'pointer', fontSize: 12 }}>
-                        {t('جاهز للتسليم وإسناد المندوب', 'Mark Ready & Dispatch')}
+                      <button
+                        type="button"
+                        onClick={() => (window.mawasilDesktop?.print ? window.mawasilDesktop.print() : window.print())}
+                        style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '7px 12px', background: theme.surfaceAlt, color: theme.text, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 12 }}
+                      >
+                        <Printer size={13} />
+                        <span>{t('طباعة الفاتورة', 'Print')}</span>
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        setChatOrder(ord);
-                        const res = await apiCall<{ messages: typeof chatMessages }>(`/api/orders/${ord.id}/messages`);
-                        setChatMessages(res.messages ?? []);
-                      }}
-                      style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '7px 12px', background: theme.surfaceAlt, color: theme.text, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 12 }}
-                    >
-                      <MessageSquare size={13} />
-                      <span>{t('محادثة', 'Chat')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => (window.mawasilDesktop?.print ? window.mawasilDesktop.print() : window.print())}
-                      style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '7px 12px', background: theme.surfaceAlt, color: theme.text, border: `1px solid ${theme.border}`, borderRadius: 6, cursor: 'pointer', fontSize: 12 }}
-                    >
-                      <Printer size={13} />
-                      <span>{t('طباعة الفاتورة', 'Print')}</span>
-                    </button>
+                    </div>
                   </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         )}
@@ -525,14 +587,31 @@ export function MerchantWorkspace({
               ) : (
                 kdsOrders.map((ko) => {
                   const elapsedMin = Math.max(0, Math.floor((Date.now() - new Date(ko.createdAt).getTime()) / 60000));
+                  const kdsItems: Array<Record<string, any>> = Array.isArray(ko.items) ? ko.items : [];
                   return (
-                    <div key={ko.id} style={{ ...cardStyle, borderColor: elapsedMin > 20 ? '#EF4444' : theme.accent }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
+                    <div key={ko.id} style={{ ...cardStyle, borderColor: elapsedMin > 20 ? '#EF4444' : theme.accent, display: 'grid', gap: 10, alignContent: 'start' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                         <strong style={{ color: theme.gold }}>{ko.orderNumber}</strong>
-                        <span style={{ fontSize: 12, color: elapsedMin > 20 ? '#EF4444' : theme.textMuted }}>{elapsedMin} min</span>
+                        <span style={{ fontSize: 11, fontWeight: 700, padding: '3px 8px', borderRadius: 6, background: elapsedMin > 20 ? theme.dangerBg : theme.warnBg, color: elapsedMin > 20 ? theme.dangerText : theme.warnText }}>
+                          {elapsedMin} {t('د', 'm')} {elapsedMin > 20 ? t('· متأخر', '· LATE') : ''}
+                        </span>
                       </div>
-                      <div style={{ fontSize: 12, marginBottom: 10 }}>{ko.status}</div>
-                      {ko.notes && <div style={{ fontSize: 12, color: theme.gold, marginBottom: 10 }}>{ko.notes}</div>}
+                      <div style={{ fontSize: 12, fontWeight: 700 }}>{ko.status}</div>
+                      {kdsItems.length > 0 && (
+                        <div style={{ background: theme.surfaceAlt, borderRadius: 8, padding: 10, display: 'grid', gap: 4, fontSize: 12 }}>
+                          {kdsItems.map((it, idx) => (
+                            <div key={it.id ?? idx} style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                              <span style={{ fontWeight: 700 }}>{it.quantity} × {isAr ? it.productNameAr : it.productNameEn}</span>
+                              <span style={{ color: theme.textMuted }}>{formatMoneyDesktop(it.lineTotal, lang, ko.currencyCode || currency)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {ko.notes && (
+                        <div style={{ fontSize: 12, padding: 8, borderRadius: 6, background: theme.warnBg, color: theme.warnText }}>
+                          {t('ملاحظة:', 'Note:')} {ko.notes}
+                        </div>
+                      )}
                       <div style={{ display: 'flex', gap: 8 }}>
                         {ko.status === 'ACCEPTED' && (
                           <button type="button" onClick={() => handleOrderAction(ko.id, 'preparing')} style={{ flex: 1, padding: '8px', background: theme.accent, color: theme.accentText, fontWeight: 700, border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 12 }}>

@@ -230,7 +230,8 @@ export function mergeAppVersionsWithRelease(
 }
 
 let cachedRelease: { fetchedAt: number; data: LiveGithubReleaseMeta | null } | null = null;
-const CACHE_TTL_MS = 30 * 1000;
+let inFlightReleaseFetch: Promise<LiveGithubReleaseMeta | null> | null = null;
+const CACHE_TTL_MS = 60 * 1000;
 
 function findAssetAcrossReleases(
   releases: GithubReleaseApiResponse[],
@@ -246,22 +247,20 @@ function findAssetAcrossReleases(
   return null;
 }
 
-export async function getLatestGithubReleaseMeta(options?: { forceRefresh?: boolean }): Promise<LiveGithubReleaseMeta | null> {
+async function fetchLatestGithubReleaseMeta(): Promise<LiveGithubReleaseMeta | null> {
+  if (inFlightReleaseFetch) return inFlightReleaseFetch;
   const now = Date.now();
-  if (!options?.forceRefresh && cachedRelease && now - cachedRelease.fetchedAt < CACHE_TTL_MS) {
-    return cachedRelease.data;
-  }
-
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 3500);
-  try {
-    const res = await fetch(`https://api.github.com/repos/${OFFICIAL_GITHUB_REPO}/releases?per_page=10`, {
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'User-Agent': 'MAWASIL-GOLD-Server/2.2',
-      },
-      signal: controller.signal,
-    });
+  inFlightReleaseFetch = (async () => {
+    try {
+      const res = await fetch(`https://api.github.com/repos/${OFFICIAL_GITHUB_REPO}/releases?per_page=10`, {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'MAWASIL-GOLD-Server/2.2',
+        },
+        signal: controller.signal,
+      });
     if (!res.ok) {
       cachedRelease = { fetchedAt: now, data: cachedRelease?.data ?? null };
       return cachedRelease.data;
@@ -345,10 +344,24 @@ export async function getLatestGithubReleaseMeta(options?: { forceRefresh?: bool
     };
     cachedRelease = { fetchedAt: now, data: meta };
     return meta;
-  } catch {
-    cachedRelease = { fetchedAt: now, data: cachedRelease?.data ?? null };
-    return cachedRelease.data;
-  } finally {
-    clearTimeout(timeout);
+    } catch {
+      cachedRelease = { fetchedAt: now, data: cachedRelease?.data ?? null };
+      return cachedRelease.data;
+    } finally {
+      clearTimeout(timeout);
+      inFlightReleaseFetch = null;
+    }
+  })();
+  return inFlightReleaseFetch;
+}
+
+export async function getLatestGithubReleaseMeta(options?: { forceRefresh?: boolean }): Promise<LiveGithubReleaseMeta | null> {
+  const now = Date.now();
+  if (options?.forceRefresh) {
+    return fetchLatestGithubReleaseMeta();
   }
+  if (!cachedRelease || now - cachedRelease.fetchedAt >= CACHE_TTL_MS) {
+    void fetchLatestGithubReleaseMeta().catch(() => {});
+  }
+  return cachedRelease?.data ?? null;
 }

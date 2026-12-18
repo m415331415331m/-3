@@ -23,4 +23,5 @@ nsis:
   installerLanguages:
     - ar-SA
     - en-US
+  displayLanguageSelector: true
   shortcutName: WESAL Desktop — وِصَال

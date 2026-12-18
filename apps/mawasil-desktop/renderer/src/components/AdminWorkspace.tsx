@@ -69,18 +69,46 @@ export function AdminWorkspace({
   const defaultLat = siteConfig?.deliveryDefaults.defaultLat ?? 15.3694;
   const defaultLng = siteConfig?.deliveryDefaults.defaultLng ?? 44.191;
 
-  const [tab, setTab] = useState<AdminTab>('overview');
+  const PREFS_KEY = 'wesal_desktop_admin_prefs_v1';
+  const loadSavedPrefs = () => {
+    try {
+      const raw = localStorage.getItem(PREFS_KEY);
+      return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  };
+  const savedPrefs = loadSavedPrefs();
+
+  const [tab, setTab] = useState<AdminTab>((savedPrefs.tab as AdminTab) || 'overview');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [orderStatusFilter, setOrderStatusFilter] = useState('ALL');
+  const [orderStatusFilter, setOrderStatusFilter] = useState(savedPrefs.orderStatusFilter || 'ALL');
+  const [orderSearch, setOrderSearch] = useState(savedPrefs.orderSearch || '');
+  const [orderSort, setOrderSort] = useState<'newest' | 'highestTotal' | 'lowestTotal'>(
+    (savedPrefs.orderSort as 'newest' | 'highestTotal' | 'lowestTotal') || 'newest',
+  );
   const [dashboard, setDashboard] = useState<Record<string, any> | null>(null);
   const [liveOps, setLiveOps] = useState<{
     activeOrders: Array<{ id: number; orderNumber: string; status: string; deliveryAddressText: string }>;
     onlineDrivers: Array<{ id: number; fullName: string; plateNumber: string; currentLat: number | null; currentLng: number | null }>;
   } | null>(null);
   const [documents, setDocuments] = useState<Array<Record<string, any>>>([]);
-  const [docStatusFilter, setDocStatusFilter] = useState<'ALL' | 'PENDING' | 'NEEDS_RESIGN'>('PENDING');
+  const [docStatusFilter, setDocStatusFilter] = useState<'ALL' | 'PENDING' | 'NEEDS_RESIGN'>(
+    (savedPrefs.docStatusFilter as 'ALL' | 'PENDING' | 'NEEDS_RESIGN') || 'PENDING',
+  );
   const [inspectDoc, setInspectDoc] = useState<Record<string, any> | null>(null);
   const [docReviewNote, setDocReviewNote] = useState('');
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        PREFS_KEY,
+        JSON.stringify({ tab, orderStatusFilter, docStatusFilter, orderSearch, orderSort }),
+      );
+    } catch {
+      // ignore
+    }
+  }, [tab, orderStatusFilter, docStatusFilter, orderSearch, orderSort]);
 
   const [customers, setCustomers] = useState<Array<Record<string, any>>>([]);
   const [usersList, setUsersList] = useState<Array<Record<string, any>>>([]);
@@ -336,74 +364,102 @@ export function AdminWorkspace({
           </div>
         )}
 
-        {dashboard && tab === 'orders' && (
-          <div style={{ display: 'grid', gap: 10 }}>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {['ALL', 'PENDING', 'PREPARING', 'READY_FOR_PICKUP', 'COURIER_ASSIGNED', 'ON_THE_WAY', 'DELIVERED', 'CANCELLED'].map((st) => (
-                <button
-                  key={st}
-                  type="button"
-                  onClick={() => setOrderStatusFilter(st)}
-                  style={{
-                    padding: '6px 10px',
-                    borderRadius: 6,
-                    border: `1px solid ${theme.border}`,
-                    background: orderStatusFilter === st ? theme.accent : theme.surface,
-                    color: orderStatusFilter === st ? theme.accentText : theme.text,
-                    fontSize: 11,
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                  }}
+        {dashboard && tab === 'orders' && (() => {
+          const q = orderSearch.trim().toLowerCase();
+          const filteredOrders = [...(dashboard.orders || [])]
+            .filter((o: Record<string, any>) => orderStatusFilter === 'ALL' || o.status === orderStatusFilter)
+            .filter((o: Record<string, any>) =>
+              !q || `${o.orderNumber || ''} ${o.deliveryAddressText || ''} ${o.status || ''}`.toLowerCase().includes(q),
+            )
+            .sort((a: Record<string, any>, b: Record<string, any>) => {
+              if (orderSort === 'highestTotal') return Number(b.totalAmount || 0) - Number(a.totalAmount || 0);
+              if (orderSort === 'lowestTotal') return Number(a.totalAmount || 0) - Number(b.totalAmount || 0);
+              return Number(b.id || 0) - Number(a.id || 0);
+            });
+          return (
+            <div style={{ display: 'grid', gap: 10 }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <input
+                  value={orderSearch}
+                  onChange={(e) => setOrderSearch(e.target.value)}
+                  placeholder={t('بحث برقم الطلب أو العنوان...', 'Search order # or address...')}
+                  style={{ ...inputStyle, flex: 1, minWidth: 200 }}
+                />
+                <select
+                  value={orderSort}
+                  onChange={(e) => setOrderSort(e.target.value as 'newest' | 'highestTotal' | 'lowestTotal')}
+                  style={inputStyle}
                 >
-                  {st}
-                </button>
-              ))}
-            </div>
-            {dashboard.orders.filter((o: Record<string, any>) => orderStatusFilter === 'ALL' || o.status === orderStatusFilter).length === 0 ? (
-              <div style={cardStyle}>{t('لا توجد طلبات مسجلة في هذا التصنيف.', 'No orders recorded in this filter.')}</div>
-            ) : (
-              dashboard.orders
-                .filter((o: Record<string, any>) => orderStatusFilter === 'ALL' || o.status === orderStatusFilter)
-                .map((ord: Record<string, any>) => (
-                <div key={ord.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
-                  <div>
-                    <div style={{ fontWeight: 700 }}>{ord.orderNumber} · {ord.status}</div>
-                    <div style={{ fontSize: 12, color: theme.textMuted }}>{ord.deliveryAddressText} · {formatMoneyDesktop(ord.totalAmount, lang, ord.currencyCode || currency)}</div>
-                  </div>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await apiCall(`/api/admin/orders/${ord.id}/reassign`, 'POST', {});
-                        onStatus(t(`تم تشغيل إعادة التوجيه للطلب ${ord.orderNumber}`, `Re-dispatched ${ord.orderNumber}`));
-                        await loadAdmin();
-                      }}
-                      style={{ padding: '7px 12px', background: theme.accent, color: theme.accentText, border: 'none', borderRadius: 8, fontWeight: 700, cursor: 'pointer', fontSize: 12 }}
-                    >
-                      {t('توجيه', 'Dispatch')}
-                    </button>
-                    {!['DELIVERED', 'CANCELLED'].includes(ord.status) && (
+                  <option value="newest">{t('الأحدث أولاً', 'Newest First')}</option>
+                  <option value="highestTotal">{t('الأعلى قيمة', 'Highest Amount')}</option>
+                  <option value="lowestTotal">{t('الأقل قيمة', 'Lowest Amount')}</option>
+                </select>
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {['ALL', 'PENDING', 'PREPARING', 'READY_FOR_PICKUP', 'COURIER_ASSIGNED', 'ON_THE_WAY', 'DELIVERED', 'CANCELLED'].map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setOrderStatusFilter(st)}
+                    style={{
+                      padding: '6px 10px',
+                      borderRadius: 6,
+                      border: `1px solid ${theme.border}`,
+                      background: orderStatusFilter === st ? theme.accent : theme.surface,
+                      color: orderStatusFilter === st ? theme.accentText : theme.text,
+                      fontSize: 11,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {st}
+                  </button>
+                ))}
+              </div>
+              {filteredOrders.length === 0 ? (
+                <div style={cardStyle}>{t('لا توجد طلبات مسجلة في هذا التصنيف.', 'No orders recorded in this filter.')}</div>
+              ) : (
+                filteredOrders.map((ord: Record<string, any>) => (
+                  <div key={ord.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+                    <div>
+                      <div style={{ fontWeight: 700 }}>{ord.orderNumber} · {ord.status}</div>
+                      <div style={{ fontSize: 12, color: theme.textMuted }}>{ord.deliveryAddressText} · {formatMoneyDesktop(ord.totalAmount, lang, ord.currencyCode || currency)}</div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 8 }}>
                       <button
                         type="button"
                         onClick={async () => {
-                          await apiCall(`/api/admin/orders/${ord.id}/override-status`, 'POST', {
-                            status: 'CANCELLED',
-                            reason: 'Cancelled via WESAL Desktop Operations Console',
-                          });
-                          onStatus(t(`تم إلغاء الطلب ${ord.orderNumber}`, `Cancelled ${ord.orderNumber}`));
+                          await apiCall(`/api/admin/orders/${ord.id}/reassign`, 'POST', {});
+                          onStatus(t(`تم تشغيل إعادة التوجيه للطلب ${ord.orderNumber}`, `Re-dispatched ${ord.orderNumber}`));
                           await loadAdmin();
                         }}
-                        style={{ padding: '7px 12px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 8, cursor: 'pointer', fontSize: 12 }}
+                        style={{ padding: '7px 12px', background: theme.accent, color: theme.accentText, border: 'none', borderRadius: 8, fontWeight: 700, cursor: 'pointer', fontSize: 12 }}
                       >
-                        {t('إلغاء إداري', 'Override Cancel')}
+                        {t('توجيه', 'Dispatch')}
                       </button>
-                    )}
+                      {!['DELIVERED', 'CANCELLED'].includes(ord.status) && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await apiCall(`/api/admin/orders/${ord.id}/override-status`, 'POST', {
+                              status: 'CANCELLED',
+                              reason: 'Cancelled via WESAL Desktop Operations Console',
+                            });
+                            onStatus(t(`تم إلغاء الطلب ${ord.orderNumber}`, `Cancelled ${ord.orderNumber}`));
+                            await loadAdmin();
+                          }}
+                          style={{ padding: '7px 12px', background: '#991B1B', color: '#fff', border: 'none', borderRadius: 8, cursor: 'pointer', fontSize: 12 }}
+                        >
+                          {t('إلغاء إداري', 'Override Cancel')}
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))
-            )}
-          </div>
-        )}
+                ))
+              )}
+            </div>
+          );
+        })()}
 
         {dashboard && tab === 'approvals' && (
           <div style={{ display: 'grid', gap: 16 }}>
