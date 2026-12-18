@@ -110,6 +110,47 @@ jobs:
         working-directory: apps/mawasil-customer
         run: npx tsc --noEmit
 
+      - name: Cache Gradle caches & wrapper (Customer)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-customer-${{ hashFiles('apps/mawasil-customer/package.json', 'apps/mawasil-customer/app.json', 'apps/mawasil-customer/android/**/*.gradle*', '.github/workflows/mawasil-release.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-customer-
+            ${{ runner.os }}-gradle-
+
+      - name: Configure Gradle Maven Central mirror & HTTP resilience (Customer)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/00-maven-mirror.gradle << 'EOF'
+          gradle.beforeSettings { settings ->
+            settings.pluginManagement {
+              repositories {
+                maven { url "https://maven-central.storage-download.googleapis.com/maven2" }
+                google()
+                mavenCentral()
+                gradlePluginPortal()
+              }
+            }
+          }
+          allprojects {
+            buildscript {
+              repositories {
+                maven { url "https://maven-central.storage-download.googleapis.com/maven2" }
+                google()
+                mavenCentral()
+              }
+            }
+            repositories {
+              maven { url "https://maven-central.storage-download.googleapis.com/maven2" }
+              google()
+              mavenCentral()
+            }
+          }
+          EOF
+
       - name: Prebuild Customer Android Gradle project
         working-directory: apps/mawasil-customer
         env:
@@ -118,7 +159,28 @@ jobs:
           EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio' }}
         run: |
           npx expo prebuild --platform android --clean --no-install
-          printf "\nandroid.enableProguardInReleaseBuilds=true\nandroid.enableShrinkResourcesInReleaseBuilds=true\n" >> android/gradle.properties
+          node -e '
+            const fs = require("fs");
+            const p = "android/settings.gradle";
+            let s = fs.readFileSync(p, "utf8");
+            if (!s.includes("maven-central.storage-download.googleapis.com")) {
+              s = s.replace(
+                /pluginManagement\s*\{/,
+                "pluginManagement {\n  repositories {\n    maven { url \"https://maven-central.storage-download.googleapis.com/maven2\" }\n    google()\n    mavenCentral()\n    gradlePluginPortal()\n  }"
+              );
+              fs.writeFileSync(p, s);
+            }
+          '
+          grep -q "com.facebook.react.settings" android/settings.gradle
+          grep -q "expo-autolinking-settings" android/settings.gradle
+          cat >> android/gradle.properties << 'EOF'
+
+          android.enableProguardInReleaseBuilds=true
+          android.enableShrinkResourcesInReleaseBuilds=true
+          org.gradle.workers.max=2
+          org.gradle.internal.http.connectionTimeout=60000
+          org.gradle.internal.http.socketTimeout=60000
+          EOF
 
       - name: Assemble Customer Release APK
         working-directory: apps/mawasil-customer/android
@@ -128,12 +190,30 @@ jobs:
           EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio' }}
           GRADLE_OPTS: '-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8'
         run: |
+          set -euo pipefail
           chmod +x gradlew
-          ./gradlew assembleRelease \
-            --no-daemon \
-            --max-workers=2 \
-            -PreactNativeArchitectures=armeabi-v7a,arm64-v8a \
-            -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m"
+          MAX_ATTEMPTS=4
+          BACKOFF_SECS=15
+          ATTEMPT=1
+          while true; do
+            if ./gradlew assembleRelease \
+              --no-daemon \
+              --max-workers=2 \
+              -PreactNativeArchitectures=armeabi-v7a,arm64-v8a \
+              -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m" \
+              -Dorg.gradle.internal.http.connectionTimeout=60000 \
+              -Dorg.gradle.internal.http.socketTimeout=60000; then
+              break
+            fi
+            if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
+              echo "ERROR: Customer Gradle assembleRelease failed after $ATTEMPT attempts."
+              exit 1
+            fi
+            echo "Transient Gradle error on attempt $ATTEMPT (e.g. HTTP 429). Retrying in ${BACKOFF_SECS}s..."
+            sleep "$BACKOFF_SECS"
+            BACKOFF_SECS=$((BACKOFF_SECS * 2))
+            ATTEMPT=$((ATTEMPT + 1))
+          done
 
       - name: Sign & Verify MAWASIL-Customer.apk
         env:
@@ -319,6 +399,47 @@ jobs:
         working-directory: apps/mawasil-driver
         run: npx tsc --noEmit
 
+      - name: Cache Gradle caches & wrapper (Driver)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-driver-${{ hashFiles('apps/mawasil-driver/package.json', 'apps/mawasil-driver/app.json', 'apps/mawasil-driver/android/**/*.gradle*', '.github/workflows/mawasil-release.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-driver-
+            ${{ runner.os }}-gradle-
+
+      - name: Configure Gradle Maven Central mirror & HTTP resilience (Driver)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/00-maven-mirror.gradle << 'EOF'
+          gradle.beforeSettings { settings ->
+            settings.pluginManagement {
+              repositories {
+                maven { url "https://maven-central.storage-download.googleapis.com/maven2" }
+                google()
+                mavenCentral()
+                gradlePluginPortal()
+              }
+            }
+          }
+          allprojects {
+            buildscript {
+              repositories {
+                maven { url "https://maven-central.storage-download.googleapis.com/maven2" }
+                google()
+                mavenCentral()
+              }
+            }
+            repositories {
+              maven { url "https://maven-central.storage-download.googleapis.com/maven2" }
+              google()
+              mavenCentral()
+            }
+          }
+          EOF
+
       - name: Prebuild Driver Android Gradle project
         working-directory: apps/mawasil-driver
         env:
@@ -327,7 +448,28 @@ jobs:
           EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio' }}
         run: |
           npx expo prebuild --platform android --clean --no-install
-          printf "\nandroid.enableProguardInReleaseBuilds=true\nandroid.enableShrinkResourcesInReleaseBuilds=true\n" >> android/gradle.properties
+          node -e '
+            const fs = require("fs");
+            const p = "android/settings.gradle";
+            let s = fs.readFileSync(p, "utf8");
+            if (!s.includes("maven-central.storage-download.googleapis.com")) {
+              s = s.replace(
+                /pluginManagement\s*\{/,
+                "pluginManagement {\n  repositories {\n    maven { url \"https://maven-central.storage-download.googleapis.com/maven2\" }\n    google()\n    mavenCentral()\n    gradlePluginPortal()\n  }"
+              );
+              fs.writeFileSync(p, s);
+            }
+          '
+          grep -q "com.facebook.react.settings" android/settings.gradle
+          grep -q "expo-autolinking-settings" android/settings.gradle
+          cat >> android/gradle.properties << 'EOF'
+
+          android.enableProguardInReleaseBuilds=true
+          android.enableShrinkResourcesInReleaseBuilds=true
+          org.gradle.workers.max=2
+          org.gradle.internal.http.connectionTimeout=60000
+          org.gradle.internal.http.socketTimeout=60000
+          EOF
 
       - name: Assemble Driver Release APK
         working-directory: apps/mawasil-driver/android
@@ -337,12 +479,30 @@ jobs:
           EXPO_PUBLIC_API_URL: ${{ secrets.MAWASIL_API_URL || 'https://mawasil-ultimate-enterprise-ecosystem.ai.studio' }}
           GRADLE_OPTS: '-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8'
         run: |
+          set -euo pipefail
           chmod +x gradlew
-          ./gradlew assembleRelease \
-            --no-daemon \
-            --max-workers=2 \
-            -PreactNativeArchitectures=armeabi-v7a,arm64-v8a \
-            -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m"
+          MAX_ATTEMPTS=4
+          BACKOFF_SECS=15
+          ATTEMPT=1
+          while true; do
+            if ./gradlew assembleRelease \
+              --no-daemon \
+              --max-workers=2 \
+              -PreactNativeArchitectures=armeabi-v7a,arm64-v8a \
+              -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m" \
+              -Dorg.gradle.internal.http.connectionTimeout=60000 \
+              -Dorg.gradle.internal.http.socketTimeout=60000; then
+              break
+            fi
+            if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
+              echo "ERROR: Driver Gradle assembleRelease failed after $ATTEMPT attempts."
+              exit 1
+            fi
+            echo "Transient Gradle error on attempt $ATTEMPT (e.g. HTTP 429). Retrying in ${BACKOFF_SECS}s..."
+            sleep "$BACKOFF_SECS"
+            BACKOFF_SECS=$((BACKOFF_SECS * 2))
+            ATTEMPT=$((ATTEMPT + 1))
+          done
 
       - name: Sign & Verify MAWASIL-Driver.apk
         env:
